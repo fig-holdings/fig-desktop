@@ -24,7 +24,6 @@ try {
   app = await launchFig(env)
   const page = await workbenchPage(app)
   page.on('console', m => { if (m.type() === 'error' || /fig/i.test(m.text())) (result.console ??= []).push(m.text().slice(0, 500)) })
-  await page.getByRole('button', { name: /^(Continue|继续)$/ }).click({ timeout: 30000 }).catch(() => {})
   const editor = page.locator('[data-lexical-editor="true"]').first(); await editor.waitFor({ timeout: 30000 })
   await editor.click()
   await page.keyboard.type('Authorized test. Use the todo tool to record exactly three todo items: alpha, beta, gamma. Then reply MAIN-READY and stop.')

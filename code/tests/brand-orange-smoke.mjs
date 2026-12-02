@@ -13,8 +13,7 @@ async function probe(endpoint,payload={}){const r=await page.evaluate(async({end
 async function snapshot(name){await page.screenshot({path:join(evidence,name+'.png')});await writeFile(join(evidence,name+'.html'),await page.evaluate(()=>{const clone=document.documentElement.cloneNode(true);clone.querySelectorAll('script,link').forEach(n=>n.remove());const s=document.createElement('style');s.textContent=[...document.styleSheets,...document.adoptedStyleSheets].flatMap(s=>{try{return [...s.cssRules].map(r=>r.cssText)}catch{return []}}).join('\n');clone.querySelector('head').append(s);return '<!doctype html>'+clone.outerHTML}))}
 try{
  app=await launchFig(state.env);page=await workbenchPage(app);page.on('pageerror',e=>errors.push(e.message))
- await page.addStyleTag({content:await readFile(new URL('../app/main/workbench.css',import.meta.url),'utf8')})
- await page.getByRole('button',{name:/^(继续|Continue)$/}).click()
+ await page.addStyleTag({content:await readFile(new URL('../app/main/window.css',import.meta.url),'utf8')})
  const item=await probe('parent',{workspacePath:state.documents,preset:'workspace-write',route:{provider:'synthetic-activity',model:'offline'},title:'Brand verification'})
  await probe('hold',{id:item.id});await probe('followup',{id:item.id,text:'Offline brand state'})
  const group=page.locator(`[data-row-key="workspace:${item.workspaceId}"]`);await group.waitFor();if(await group.getAttribute('aria-expanded')!=='true')await group.click()

@@ -5,7 +5,7 @@ import { watchPage } from '../shared/page-observer.js'
 import { colors, icons, projectFor, sessionState, recentSessions } from './model.js'
 import { css } from './style.js'
 
-// Compatibility adapter for DSH 0.2.2-rc.1 only: data-row-key + first cell and
+// Compatibility adapter for DSH 0.2.2-rc.5 only: data-row-key + first cell and
 // rail/search module-class fragments. Never replace the official browser or its actions.
 const rpc = pageRpc('/fig-project-navigation')
 async function call(endpoint, payload = {}) {
@@ -145,7 +145,7 @@ window.__ModuleLoader__.load({
       document.body)
     }
 
-    /** DSH 0.2.2-rc.1 exposes no title-prefix slot; keep this adapter local and removable. */
+    /** DSH 0.2.2-rc.5 exposes no title-prefix slot; keep this adapter local and removable. */
     function HeaderProject({ workspaces, appearances }) {
       const [hosts, setHosts] = useState(/** @type {{id:string,host:HTMLElement}[]} */ ([]))
       useEffect(() => {

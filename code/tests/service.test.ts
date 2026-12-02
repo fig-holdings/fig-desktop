@@ -45,6 +45,19 @@ test('runtime discovery isolates its version probe but preserves user NODE_OPTIO
   assert.equal(environment.NODE_OPTIONS, '--fig-invalid-option-for-probe')
 })
 
+test('a version manager shim for npm (asdf, volta) resolves to npm-cli.js of the Node it runs', async t => {
+  const { existsSync } = await import('node:fs')
+  const { realpath, symlink, writeFile } = await import('node:fs/promises')
+  const real = await realpath(process.execPath)
+  const cli = join(dirname(real), '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js')
+  if (process.platform === 'win32' || !existsSync(cli)) return t.skip('this Node has no npm-cli.js beside it')
+  const bin = await tempDir(t, 'fig-node-shims-')
+  await symlink(real, join(bin, 'node'))
+  for (const name of ['npm', 'npx']) await writeFile(join(bin, name), '#!/bin/sh\nexec echo shim "$@"\n', { mode: 0o755 })
+  const runtime = await findNodeRuntime({ PATH: '' }, { onlyBin: bin })
+  assert.equal(runtime.npm, cli)
+})
+
 test('DSH Node version requirements and the installed-entry CLI invocation', () => {
   assert.equal(supportsDsh('v22.18.0'), false)
   assert.equal(supportsDsh('v22.19.0'), true)

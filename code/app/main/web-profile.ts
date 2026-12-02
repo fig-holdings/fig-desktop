@@ -29,13 +29,14 @@ export async function readWebProfile(dshHome: string): Promise<WebProfileManifes
  * written when nothing changed or the manifest lists no selection. Rejects when the manifest cannot be read.
  */
 export async function updateSelectedBundles(dshHome: string,
-  change: (selected: unknown[], dependencies: Record<string, unknown>) => { next: unknown[], changed: string[] }): Promise<string[]> {
+  change: (selected: unknown[], dependencies: Record<string, unknown>) => { next: unknown[], changed: string[], beforeWrite?: () => Promise<void> }): Promise<string[]> {
   const path = manifestPath(dshHome)
   const manifest = JSON.parse(await readFile(path, 'utf8'))
   const selected = manifest?.dsh?.profile?.bundles
   if (!Array.isArray(selected)) return []
-  const { next, changed } = change(selected, manifest.dependencies ?? {})
+  const { next, changed, beforeWrite } = change(selected, manifest.dependencies ?? {})
   if (!changed.length) return []
+  await beforeWrite?.()
   manifest.dsh.profile.bundles = next
   const temporary = path + '.fig-' + process.pid
   await writeFile(temporary, JSON.stringify(manifest, null, 2) + '\n')

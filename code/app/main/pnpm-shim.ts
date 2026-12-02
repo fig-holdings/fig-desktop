@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
-import { access, chmod, constants, mkdir, readFile, realpath, rename, writeFile } from 'node:fs/promises'
+import { access, chmod, constants, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { delimiter, join, resolve } from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
 
 // DSH installs and removes plugins with pnpm, found on PATH. Fig puts its own `pnpm` script first on DSH's PATH for
 // two reasons:
@@ -70,4 +71,22 @@ export async function pnpmShim(npx: string, directory: string, path: string): Pr
   }
   await chmod(file, 0o755)
   return directory
+}
+
+/** Install the native pnpm entry in a versioned cache so it can forward argv without cmd.exe. */
+export async function windowsPnpmShim(helper: string, directory: string): Promise<string> {
+  const bytes = await readFile(helper)
+  const bin = join(directory, 'win-' + createHash('sha256').update(bytes).digest('hex').slice(0, 16))
+  const destination = join(bin, 'pnpm.exe')
+  const correct = async () => (await readFile(destination).catch(() => undefined))?.equals(bytes)
+  if (await correct()) return bin
+  await mkdir(bin, { recursive: true })
+  const temporary = join(bin, `${randomUUID()}.tmp`)
+  try {
+    await writeFile(temporary, bytes)
+    await rename(temporary, destination).catch(async error => { if (!await correct()) throw error })
+  } finally {
+    await rm(temporary, { force: true })
+  }
+  return bin
 }

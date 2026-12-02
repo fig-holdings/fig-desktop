@@ -15,7 +15,6 @@ try {
   app = await launchFig(env)
   const startup = await app.firstWindow()
   const page = await openWorkbench(app)
-  await page.locator('[aria-label="预览版说明"]').waitFor({ state: 'hidden' })
   assert.equal(await startup.evaluate(() => getComputedStyle(document.body, '::before').content), 'none', 'The hidden startup page still has its drag strip')
 
   // The welcome is text-only: copy centred above the composer card, no mark.

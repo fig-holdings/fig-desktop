@@ -1,0 +1,16 @@
+{
+  "name": "@fig-test/cloud-edition-source",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Test stand-in for Fig Cowork's base plugin in the cloud workbench: provides figEditionSource with sign-out only.",
+  "type": "module",
+  "engines": { "dsh": "^0.2.2-rc.1" },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "client": { "platform": "web" }
+  }
+}

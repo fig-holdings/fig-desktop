@@ -1,8 +1,44 @@
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { performance } from 'node:perf_hooks'
+import { isAbsolute } from 'node:path'
 
 const supervisor = fileURLToPath(new URL('./owned-agent-supervisor.js', import.meta.url))
+
+/** The child handle owns one Windows Job, including children that outlive the direct command. */
+export function spawnWindowsJob(file, args, cwd, env) {
+  const owner = env.FIG_OWNED_JOB_EXE
+  if (!owner || !isAbsolute(owner)) throw new Error('Missing the Fig Windows Job helper')
+  return spawn(owner, [file, ...args], { cwd, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
+}
+
+function runWindowsAgent({ file, args, cwd, input, signal, env, onOutput, startedAt }) {
+  return new Promise((resolve, reject) => {
+    const child = spawnWindowsJob(file, args, cwd, env)
+    let out = '', err = '', failure
+    const stop = () => {
+      if (child.exitCode === null && child.signalCode === null) child.kill()
+    }
+    signal?.addEventListener('abort', stop, { once: true })
+    const collect = (kind, chunk) => {
+      const text = String(chunk)
+      if (kind === 'stdout') out += text; else err += text
+      try { onOutput?.(kind, text) } catch (error) { failure = error; stop() }
+    }
+    child.stdout.on('data', chunk => collect('stdout', chunk))
+    child.stderr.on('data', chunk => collect('stderr', chunk))
+    child.stdin.on('error', () => {})
+    child.on('error', error => { failure = error })
+    child.once('close', (code, endedWith) => {
+      signal?.removeEventListener('abort', stop)
+      if (failure) reject(failure)
+      else if (signal?.aborted) reject(signal.reason)
+      else resolve({ code, signal: endedWith, out, err, elapsedMs: Math.round(performance.now() - startedAt) })
+    })
+    child.stdin.end(input)
+    if (signal?.aborted) stop()
+  })
+}
 
 /** Signal only a group still pinned by the original live ChildProcess handle. */
 export function signalOwnedGroup(leader, kind, kill = process.kill) {
@@ -16,6 +52,7 @@ export function signalOwnedGroup(leader, kind, kill = process.kill) {
 export async function runOwnedAgent({ file, args, cwd, input, signal, env = process.env, nodeExecutable = process.execPath, onOutput = undefined }) {
   signal?.throwIfAborted()
   const startedAt = performance.now()
+  if (process.platform === 'win32') return runWindowsAgent({ file, args, cwd, input, signal, env, onOutput, startedAt })
   return new Promise((resolve, reject) => {
     const leader = spawn(nodeExecutable, [supervisor], {
       cwd, env, detached: true, stdio: ['pipe', 'pipe', 'pipe', 'ipc']

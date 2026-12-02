@@ -3,6 +3,7 @@ import { readFile, writeFile, mkdir, cp, rename, readdir, stat, rm } from 'node:
 import { dirname, resolve, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
 import { figCacheRoot } from '../harness/shared/npx-cache.js'
 import { adHocSign, clearAttributes, helperApps, setPlist, verifySignature } from './macos-bundle.mjs'
 // In Node the electron package exports the path to its executable; its types describe the Electron API.
@@ -19,7 +20,7 @@ export async function prepareDevRuntime() {
   const pkg = JSON.parse(await readFile(join(code, 'package.json'), 'utf8'))
   const electronPackage = JSON.parse(await readFile(join(code, 'node_modules/electron/package.json'), 'utf8'))
   const icon = join(root, 'assets/brand/app-icon.icns')
-  const identity = { revision: 1, product, bundleId, version: pkg.version, electron: electronPackage.version,
+  const identity = { revision: 2, product, bundleId, version: pkg.version, electron: electronPackage.version,
     iconSha256: createHash('sha256').update(await readFile(icon)).digest('hex') }
   const key = createHash('sha256').update(JSON.stringify(identity)).digest('hex').slice(0, 12)
   // FIG_DEV_RUNTIME_DIR moves the cache, e.g. for a sandboxed agent that cannot write
@@ -69,11 +70,21 @@ export async function prepareDevRuntime() {
     }
     // Inner bundles first, so each outer signature covers signed contents.
     async function signNested(directory) {
-      for (const entry of await readdir(directory, { withFileTypes: true })) {
-        if (!entry.isDirectory() || entry.isSymbolicLink()) continue
+      const entries = await readdir(directory, { withFileTypes: true })
+      // Signing a framework executable can also sign its bundle, so visit its Helpers and Libraries first.
+      entries.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()))
+      for (const entry of entries) {
         const nested = join(directory, entry.name)
-        await signNested(nested)
-        if (/\.(app|framework|xpc|bundle)$/.test(entry.name)) adHocSign(nested)
+        if (entry.isDirectory()) {
+          await signNested(nested)
+          if (/\.(app|framework|xpc|bundle)$/.test(entry.name)) adHocSign(nested)
+        } else if (entry.isFile() && ((await stat(nested)).mode & 0o111 || /\.(dylib|so|node)$/.test(entry.name))) {
+          // Some Intel Electron archives contain unsigned standalone code such as crashpad.
+          const kind = execFileSync('/usr/bin/file', ['-b', nested], { encoding: 'utf8' })
+          if (!kind.startsWith('Mach-O')) continue
+          try { verifySignature(nested, false) }
+          catch { adHocSign(nested) }
+        }
       }
     }
     clearAttributes(staging)

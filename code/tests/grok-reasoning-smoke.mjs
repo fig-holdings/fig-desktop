@@ -39,7 +39,6 @@ async function pickEffort(page, effort) {
 try {
   app = await launchFig(env)
   const page = await workbenchPage(app)
-  await page.getByRole('button', { name: /^(Continue|继续)$/ }).click({ timeout: 30_000 })
   await page.getByRole('button', { name: '标准模式', exact: true }).click()
   const presets = (await page.getByRole('menuitem').allInnerTexts()).map(text => text.split('\n')[0].trim())
   assert.deepEqual(presets, ['标准模式', '创造模式'])

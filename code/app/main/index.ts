@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises'
 import { app, dialog, Notification, BrowserWindow, ipcMain, Menu, net, nativeTheme, powerSaveBlocker, safeStorage, shell, type IpcMainInvokeEvent, type MessageBoxOptions, type WebContents } from 'electron'
 import { readFileSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
@@ -20,7 +21,7 @@ import { localeBootstrap, onUiLanguageChange, setUiLanguage, tr, uiLanguage, uiL
 import { DshService } from './service'
 import { replacedVersion } from './bundle-replacement'
 import { showAbout } from './about'
-import { defaultDshHome, defaultStartup, developmentRendererUrl, dshRelease, dshRuntimeLock, firstRunHome, fixtureCommand, isolatedDataDirectory,
+import { defaultDshHome, defaultStartup, developmentHost, developmentRendererUrl, dshRelease, dshRuntimeLock, firstRunHome, fixtureCommand, isolatedDataDirectory,
   profileOverrides, sidebarBrandDisabled, verificationEnvironment } from './dev-overrides'
 import { launchDsh } from '../../harness/dsh-versions'
 import { bundlePlugins, figPlugins } from '../../harness/plugins'
@@ -34,12 +35,17 @@ import { IPC, appearancePreference, type ServiceState } from '../shared/protocol
 import { captureFlag, runCapture } from './capture'
 import { coworkConnection, type CoworkConnection } from './cowork-login'
 import { CoworkSession, coworkVault } from './cowork-session'
+import { coworkEventLog } from './cowork-events'
 import { EditionController } from './edition-controller'
+import { coworkPluginStatus } from './cowork-plugin-status'
 import { readJsonFile } from '../../harness/shared/atomic-json.ts'
+
+declare const __FIG_INVITE_BUILD__: boolean
 
 const directory = fileURLToPath(new URL('.', import.meta.url))
 app.setName('Fig Desktop')
 if (isolatedDataDirectory) app.setPath('userData', isolatedDataDirectory)
+const coworkLog = coworkEventLog(join(app.getPath('userData'), 'cowork', 'events.log'))
 // Persisted native choices override these defaults (dev-overrides.ts); resolveFolders applies them.
 let startupDirectory = defaultStartup
 let dshHome = defaultDshHome
@@ -51,10 +57,11 @@ let startupChoice: string | undefined
 let startupChosen: ((path: string) => void) | undefined
 const directorySettings = new DirectorySettings(app.getPath('userData'))
 let latestDshNote: Promise<void> | undefined
-const startupWindowSize = { width: 440, height: 340, minWidth: 390, minHeight: 320 }
+const startupWindowSize = { width: 520, height: 480, minWidth: 390, minHeight: 460 }
 
 let window: BrowserWindow | undefined
 let service: DshService | undefined
+const coworkStatus = new WeakMap<DshService, { generation: number, sequence: number, inactive: Set<string>, sent: Promise<unknown> }>()
 let attention: DesktopAttention | undefined
 let sleepBlocker: number | undefined
 let dockStatus = 'syncing'
@@ -74,7 +81,7 @@ function setDockMenu(): void {
 
 /** The application menu; built again on a language change. */
 function rebuildMenus(): void {
-  setApplicationMenu({ showAbout: () => void showAbout({ parent: liveWindow(), dshRelease }), showSettings, showWindow })
+  setApplicationMenu({ showAbout: () => void showAbout({ dshRelease }), showSettings, showWindow })
 }
 
 const notifications = new NotificationPool()
@@ -183,7 +190,38 @@ async function pluginsFailed(lines: string[], stillCurrent: () => boolean): Prom
   const required = new Set(service?.profile?.plugins.filter(plugin => plugin.required && plugin.name).map(plugin => plugin.name!) ?? [])
   const failure = await describeFailure(dshHome, lines, required)
   if (!stillCurrent()) return
+  if (await managedPluginsInactive(failure.plugins, stillCurrent)) return
   showPageError({ message: tr('插件启动失败，工作台没有打开', 'A plugin failed to start, so the workbench did not open'), error: lines.join('\n'), pluginFailure: failure })
+}
+
+function reportCoworkPlugins(dsh: DshService, inactive: readonly string[] = []) {
+  const profile = dsh.profile
+  if (!profile?.managedCowork) return
+  let report = coworkStatus.get(dsh)
+  if (!report || report.generation !== profile.dshGeneration) {
+    report = { generation: profile.dshGeneration, sequence: 0, inactive: new Set(), sent: Promise.resolve() }
+    coworkStatus.set(dsh, report)
+  }
+  for (const entry of inactive) report.inactive.add(entry)
+  const sequence = ++report.sequence, entries = [...report.inactive]
+  // Chained, so snapshots reach the queue in sequence order even when an earlier one takes longer to build.
+  report.sent = report.sent.then(() => coworkPluginStatus(dshHome, profile, app.getVersion(), dshRelease, dsh.updates,
+    new Set(bundlePlugins.map(plugin => '@local/dsh-' + plugin.name)), sequence, entries, process.getSystemVersion()))
+    .then(snapshot => edition.reportPlugins(profile.id, snapshot)).catch(() => undefined)
+}
+
+async function managedPluginsInactive(entries: readonly string[], stillCurrent: () => boolean): Promise<boolean> {
+  const dsh = service, profile = dsh?.profile
+  if (!dsh || !profile?.managedCowork || !stillCurrent()) return false
+  reportCoworkPlugins(dsh, entries)
+  const failed = bundlesFor(entries, profile.plugins.flatMap(item => item.name && item.status === 'ready' ? [item.name] : []))
+  if (!failed.length || retryPending || edition.busy) return false
+  const paused = profile.plugins.flatMap(item => item.name && item.status === 'suspended' && item.failure === 'load_failed' ? [item.name] : [])
+  const persisted = await suspendRequired(dshHome, Object.fromEntries([...paused, ...failed].map(name =>
+    [name, '插件未能在 DSH 中启动，本次启动已暂停 / The plugin did not activate in DSH and is paused this launch']))).then(() => true, () => false)
+  if (!persisted || !stillCurrent() || retryPending || edition.busy) return false
+  await retry()
+  return true
 }
 
 function pageFailed(message: string): void {
@@ -252,7 +290,9 @@ const dshView = new DshView({
   changed: sendState,
   pluginFailure: (lines, stillCurrent) => { void pluginsFailed(lines, stillCurrent) },
   // The workbench opened without them: DSH shows its own state for other plugins; a Fig plugin update falls back.
-  pluginsInactive: (entries, stillCurrent) => { void updatesFailed(entries, stillCurrent) }
+  pluginsInactive: (entries, stillCurrent) => {
+    void updatesFailed(entries, stillCurrent).then(restarted => { if (!restarted) return managedPluginsInactive(entries, stillCurrent) }).catch(() => undefined)
+  }
 })
 
 function showSettings(): void {
@@ -316,6 +356,7 @@ function createEdition(session?: CoworkSession, config?: CoworkConnection): Edit
     stop: stopForEditionChange,
     launch: launchEdition,
     changed: sendState,
+    log: coworkLog,
     pageChanged: () => {
       const page = dshView.view?.webContents
       if (page && !page.isDestroyed()) page.send(IPC.editionChanged, edition.state())
@@ -386,10 +427,16 @@ async function createService(): Promise<DshService> {
   const created = new DshService({
     homeDirectory: dshHome,
     previousDshHome: edition.selected ? undefined : (await directorySettings.read()).previousDshHome,
-    environment: verificationEnvironment(),
+    environment: process.platform === 'win32'
+      ? { ...(verificationEnvironment() ?? process.env), FIG_OWNED_JOB_EXE: join(process.resourcesPath, 'fig-win-job.exe') }
+      : verificationEnvironment(),
+    inviteRuntime: __FIG_INVITE_BUILD__ ? { country: app.getLocaleCountryCode(), fetchArchive: (url, init) => net.fetch(url, init) } : undefined,
     attentionBootstrap: join(directory, 'shell-bridge/bootstrap.js'),
     modelCatalogBootstrap: join(directory, 'shell-bridge/openai-catalog-bootstrap.js'),
-    authorizeTeamRequest: edition.selected ? (profile, request) => edition.authorizeTeamRequest(profile, request) : undefined,
+    authorizeTeamRequest: edition.selected ? (profile, request, confirmed) => edition.authorizeTeamRequest(profile, request, confirmed) : undefined,
+    coworkLog,
+    authorizeLocalJob: (profile, plugin, action) => edition.authorizeLocalJob(profile, plugin, action),
+    confirmTeamAction: (profile, action, target, signal) => edition.confirmTeamAction(profile, action, target, signal),
     // How the DSH `preview` tool starts this app in capture mode. A development host is Electron started
     // with the app path (process.defaultApp); its renamed runtime reports isPackaged, so that cannot tell.
     previewCommand: { executable: process.execPath, args: process.defaultApp ? [app.getAppPath()] : [] },
@@ -407,9 +454,13 @@ async function createService(): Promise<DshService> {
       .filter(plugin => !plugin.bundle && (plugin.name !== 'desktop-brand' || !sidebarBrandDisabled))
       .map(plugin => join(directory, plugin.name, 'cordis.patch.yml')),
     bundles: { built: directory, packages: bundlePlugins.map(plugin => ({ folder: plugin.name, id: plugin.id })),
-      updates: { appVersion: app.getVersion(), keys: pluginUpdateKeys.keys } },
+      updates: __FIG_INVITE_BUILD__ ? undefined : { appVersion: app.getVersion(), keys: pluginUpdateKeys.keys } },
     // Read at each start, after a directory change too: the descriptor lives with the DSH data.
-    profile: () => loadProfile(dshHome, edition.selected ? undefined : profileOverrides),
+    profile: async () => {
+      const home = dshHome
+      const descriptor = await loadProfile(home, edition.selected ? undefined : profileOverrides)
+      return edition.pluginProfile(home, descriptor)
+    },
     resolveCommand: fixtureCommand
   })
   created.on('process-exit', () => dshView.cancelRecovery())
@@ -423,7 +474,23 @@ async function createService(): Promise<DshService> {
     if (state.phase === 'failed') refreshStartupAppearance()
     sendState()
   })
-  created.on('ready', (url: string) => { if (attention?.status === 'stopped') void attention.start(); pageError = undefined; void dshView.show(url) })
+  created.on('ready', (url: string) => {
+    if (attention?.status === 'stopped') void attention.start()
+    pageError = undefined
+    void dshView.show(url)
+    reportCoworkPlugins(created)
+  })
+  // A host-side plugin that did not activate: the same handling as one the page reports (dshView pluginsInactive).
+  // DSH writes it as it becomes ready, while the start that launched it is still settling (edition.busy, retryPending),
+  // which would leave the failed package running: wait for that start to end first.
+  created.on('plugins-inactive', (entries: string[], url: string) => {
+    const stillCurrent = () => service === created && created.launchUrl === url && !quitPending
+    void (async () => {
+      for (const deadline = Date.now() + 30_000; (edition.busy || retryPending) && stillCurrent() && Date.now() < deadline;) await delay(200)
+      if (!stillCurrent()) return
+      if (!await updatesFailed(entries, stillCurrent)) await managedPluginsInactive(entries, stillCurrent)
+    })().catch(() => undefined)
+  })
   return created
 }
 
@@ -459,7 +526,7 @@ function createMainWindow(): BrowserWindow {
     ...startupWindowSize,
     title: 'Fig Desktop', show: false, icon: appIcon,
     ...(frameless
-      // The sidebar's 30px top padding in workbench.css clears lights placed here.
+      // The sidebar's 30px top padding in window.css clears lights placed here.
       ? { titleBarStyle: 'hidden' as const, trafficLightPosition: { x: 18, y: 16 } } : {}),
     backgroundColor: startupBackground(),
     webPreferences: {
@@ -469,7 +536,11 @@ function createMainWindow(): BrowserWindow {
   })
   nativeTheme.on('updated', () => liveWindow()?.setBackgroundColor(startupBackground()))
   created.on('close', event => {
-    if (!readyToQuit) { event.preventDefault(); window?.hide() }
+    if (!readyToQuit) {
+      event.preventDefault()
+      if (process.platform === 'win32') app.quit()
+      else window?.hide()
+    }
   })
   // Full screen hides the traffic lights, so the sidebar returns to its own top padding.
   created.on('enter-full-screen', dshView.syncFullScreen)
@@ -560,7 +631,7 @@ if (captureJob) {
   app.on('second-instance', showWindow)
   app.on('activate', showWindow)
   // A hidden macOS window keeps the app and its DSH service alive.
-  app.on('window-all-closed', () => {})
+  app.on('window-all-closed', () => { if (process.platform === 'win32') app.quit() })
   app.on('before-quit', event => {
     if (readyToQuit) return
     event.preventDefault()
@@ -589,8 +660,11 @@ if (captureJob) {
     await resolveFolders()
     personalDshHome = dshHome
     const local = app.getPath('userData')
-    const coworkConfig = coworkConnection(await readJsonFile(join(local, 'cowork-connection.json')), Boolean(isolatedDataDirectory))
-    if (coworkConfig) edition = createEdition(new CoworkSession(coworkConfig, coworkVault(local, safeStorage)), coworkConfig)
+    const coworkConfig = coworkConnection(await readJsonFile(join(local, 'cowork-connection.json')), Boolean(isolatedDataDirectory),
+      developmentHost && Boolean(isolatedDataDirectory))
+    // Admin's name for this device: no computer name, which often carries a person's name.
+    const deviceLabel = `Fig Desktop ${app.getVersion()} · ${process.platform === 'darwin' ? 'macOS' : process.platform === 'win32' ? 'Windows' : 'Linux'} ${process.getSystemVersion()} · ${process.arch}`
+    if (coworkConfig) edition = createEdition(new CoworkSession(coworkConfig, coworkVault(local, safeStorage), undefined, undefined, deviceLabel), coworkConfig)
     app.dock?.setIcon(appIcon)
     refreshStartupAppearance()
     syncLanguage()

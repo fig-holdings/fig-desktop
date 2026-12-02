@@ -1,7 +1,7 @@
 // Fig's page text goes through DSH's locale service (`ctx.locale`, DSH 0.2.2): each page plugin registers its own
 // namespace with a zh and an en dictionary and reads its text with `t(key, { params })` when it renders, so a
 // language switch redraws without a reload (DSH redraws every slot outlet on a switch). Fig offers Chinese and
-// English only (desktop-skin/client-languages.js). English plurals take two keys, `…one` and `…other`, and the
+// English only (fig-skin/client-languages.js). English plurals take two keys, `…one` and `…other`, and the
 // caller picks one by the count. The Electron main process and the startup page keep their own `uiText`; text
 // written for the Agent (instructions, quoted comments) is not interface text and still follows a `language` flag
 // taken from `isZh()`.

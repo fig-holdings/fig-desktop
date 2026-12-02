@@ -23,7 +23,7 @@ const validReading = (v: any): v is Document => v?.schema === 1 && Array.isArray
 export const available = (item: ResultIdentity, now = Date.now()) => item.snoozedUntil === undefined || item.snoozedUntil <= now
 export const pendingFailure = (item: FailureIdentity, now = Date.now()) => !item.known && !item.ended && available(item, now)
 
-/** DSH 0.2.2-rc.1 stores the original LlmFailure on an error termination. Only structured facts are used. */
+/** DSH 0.2.2-rc.5 stores the original LlmFailure on an error termination. Only structured facts are used. */
 export function failureCategory(reason: {kind?: string; error?: {code?: string; status?: number}} | undefined): NonNullable<FailureIdentity['category']> {
   if (reason?.kind !== 'error') return 'failure'
   const {code, status} = reason.error ?? {}

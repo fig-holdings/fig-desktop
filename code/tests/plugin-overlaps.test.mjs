@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
-import { overlapOf, packageOf, pluginOverlaps } from '../harness/desktop-skin/plugin-overlaps.js'
-import { installedOverlaps } from '../harness/desktop-skin/index.js'
+import { overlapOf, packageOf, pluginOverlaps } from '../harness/fig-skin/plugin-overlaps.js'
+import { installedOverlaps } from '../harness/fig-skin/index.js'
 import { tempDir } from './helpers/temp-dir.mjs'
 
 test('a spec names its package without version or tag, in any case', () => {

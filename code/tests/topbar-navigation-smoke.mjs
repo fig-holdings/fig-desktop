@@ -9,7 +9,6 @@ let app, passed = false
 try {
   app = await launchFig(env)
   const page = await workbenchPage(app)
-  await page.getByRole('button', { name: /^(Continue|继续)$/ }).click({ timeout: 30000 })
   await page.locator('[data-lexical-editor="true"]').first().waitFor()
   const back = page.locator('[data-fig-page-navigation] button').nth(0)
   const forward = page.locator('[data-fig-page-navigation] button').nth(1)

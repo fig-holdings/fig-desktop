@@ -214,7 +214,6 @@ await writeFile(join(state.dshHome, 'fig/attention/preferences.json'), JSON.stri
 await writeFile(join(state.dshHome, 'fig/next-step.json'), JSON.stringify({ enabled: false }))
   app = await launchFig(state.env)
   page = await workbenchPage(app)
-  await page.getByRole('button', { name: /^(Continue|继续)$/ }).click({ timeout: 30_000 })
   const rpc = async (endpoint, payload) => {
     const result = await page.evaluate(async ({ endpoint, payload }) => (await fetch('/handoff-probe/' + endpoint, {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload)

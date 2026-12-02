@@ -1,5 +1,5 @@
 // The Profile facts main hands to Fig's packages at each start (app/main/profile.ts writes them as plugin config):
-// the shell reads them, the page gets them as the `figProfile` service (desktop-skin), and other plugins read the
+// the shell reads them, the page gets them as the `figProfile` service (fig-skin), and other plugins read the
 // public part through `shellCapabilities.profile` (shell-bridge). Shared by main and the packages.
 
 export type Edition = 'personal' | 'team'
@@ -71,6 +71,11 @@ export interface ExternalPluginState {
   pluginTitle?: string
   /** package.json `description`: one line for the Plugins page. */
   description?: string
+  sha256?: string
+  keyId?: string
+  failure?: 'package_missing' | 'signature_invalid' | 'key_untrusted' | 'manifest_invalid' | 'engines_mismatch' | 'requires_unmet' | 'link_failed' | 'load_failed' | 'unit_stopped'
+  /** For `requires_unmet`: the package it needs that is missing, of another version, or stopped this launch. */
+  requires?: string
   /** Why a `disabled` business plugin is not available. */
   unavailable?: TeamPluginOff
   status: ExternalPluginStatus
@@ -81,11 +86,19 @@ export interface ExternalPluginState {
 export interface ProfileState {
   id: string
   edition: Edition
+  /** Where the page runs: Fig Desktop's window, or the cloud workbench (written by the cloud launch layer). Absent: desktop. */
+  host?: 'desktop' | 'cloud'
+  /** Cloud workbench only: the browser tab's product name per interface language, from the product's Profile
+   * (Fig Cowork, 2026-12-02); fig-skin puts it where DSH writes 「DeepSeek Harness」. */
+  productTitle?: { zh?: string, en?: string }
   /** DSH starts in this Profile so far, this one included. */
   dshGeneration: number
   shell: ShellProfile
   plugins: ExternalPluginState[]
   coworkOrigin?: string
+  managedCowork?: boolean
+  allowMemberMarketPlugins?: boolean
+  blockedMarketPlugins?: string[]
   teamModels?: import('./team-models.ts').TeamModels
 }
 
@@ -104,20 +117,20 @@ export const blockedRequired = (state: Pick<ProfileState, 'plugins'>): ExternalP
 
 /** Why a business plugin is not available, highest priority first: the platform paused it (security or
  * fault), the tenant has no subscription, or the tenant admin switched it off. */
-export type PluginOffCause = 'platform' | 'unsubscribed' | 'tenant'
+export type PluginOffCause = 'platform' | 'unsubscribed' | 'tenant' | 'member' | 'requires'
 export interface TeamPluginOff {
   active: false
   off: PluginOffCause
   /** With `off: "platform"`: the category, Ops' reason and when. */
   platformOff?: { kind: 'security' | 'fault', reason: string, at?: string }
 }
-const offCauses: readonly PluginOffCause[] = ['platform', 'unsubscribed', 'tenant']
+const offCauses: readonly PluginOffCause[] = ['platform', 'unsubscribed', 'tenant', 'member', 'requires']
 
 /** A plugin group's or business plugin's name, as a descriptor entry and a package's `fig` block give it. */
 export const groupName = /^[a-z0-9][\w.-]{0,63}$/
 
 /**
- * The organization's business plugin availability, from Cowork's `/api/desktop/session` `plugins` or the descriptor's
+ * The organization's business plugin availability, from Cowork's `/api/desktop/v1/session` `plugins` or the descriptor's
  * `teamPlugins` (same shape, so reading is idempotent). Each value is a boolean (the earlier form: false = the tenant
  * switched it off) or `{ active, off?, platformOff? }`. Only unavailable plugins are kept; a missing name is on.
  */

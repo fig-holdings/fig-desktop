@@ -341,7 +341,7 @@ test('the Profile reaches the packages as config, and turns DSH\'s plugin rows o
   const rows = webConfigRows({ startupDirectory: '/w', profile })
   assert.deepEqual(rows.find(row => row.id === 'entry-customization'), { id: 'entry-customization', disabled: true })
   assert.deepEqual((rows.find(row => row.id === 'fig-shell-bridge') as any).config.profile, { id: 'p', edition: 'team', dshGeneration: 3 })
-  assert.equal((rows.find(row => row.id === 'fig-desktop-skin') as any).config.profile, profile)
+  assert.equal((rows.find(row => row.id === 'fig-skin') as any).config.profile, profile)
   const shown = { ...profile, shell: { pluginMenuActions: true } }
   assert.ok(!webConfigRows({ startupDirectory: '/w', profile: shown }).some(row => row.id === 'entry-customization'), 'A descriptor that keeps DSH\'s rows')
 })

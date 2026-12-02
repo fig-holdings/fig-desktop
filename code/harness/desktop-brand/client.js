@@ -9,20 +9,42 @@ window.__ModuleLoader__.load({
       return createElement('img', { src, width: size, height: size, className, ref, alt: '', 'data-fig-brand': placement })
     }
 
-    // The title sits in the desktop top bar, outside the sidebar; the desktop shell (app/main/workbench.css) owns its
-    // traffic-light spacing and hides it while the sidebar is collapsed or the window is full screen.
-    function DesktopTitle() {
+    // The title sits in the top bar, outside the sidebar: on the desktop the shell (app/main/window.css) owns its
+    // traffic-light spacing and hides it while the sidebar is collapsed or the window is full screen; in the cloud
+    // workbench fig-skin places it (client-cloud-css.js) and it reads Fig Cowork (Profile `host: cloud`, from figProfile).
+    let product = 'Desktop'
+    const titles = new Set()
+    function setProduct(next) {
+      product = next
+      for (const span of titles) span.textContent = next
+    }
+    function DesktopTitle({ subscribeTheme, getTheme }) {
       useLayoutEffect(() => {
         const title = document.createElement('span')
         title.dataset.figProductTitle = ''
         const name = document.createElement('strong')
-        name.textContent = 'Fig'
+        // 「F i g」 with the 「i」 marked: the cloud workbench colors it as its brand row does (client-cloud-css.js).
+        const letter = document.createElement('span')
+        letter.dataset.figBrandLetter = ''
+        letter.textContent = 'i'
+        name.append('F', letter, 'g')
         const edition = document.createElement('span')
-        edition.textContent = 'Desktop'
+        edition.textContent = product
+        titles.add(edition)
         title.append(name, document.createTextNode(' '), edition)
+        let offTheme
+        if (globalThis.__FIG_WINDOWS_WINDOW__ === true) {
+          const mark = document.createElement('img')
+          mark.width = 16; mark.height = 16; mark.alt = ''
+          mark.dataset.figBrand = 'window-mark'
+          const refresh = () => { mark.src = getTheme().active.colorScheme === 'dark' ? darkIcon : icon }
+          refresh()
+          offTheme = subscribeTheme(refresh)
+          title.prepend(mark)
+        }
         document.body.append(title)
-        return () => title.remove()
-      }, [])
+        return () => { offTheme?.(); titles.delete(edition); title.remove() }
+      }, [getTheme, subscribeTheme])
       return null
     }
 
@@ -89,14 +111,20 @@ window.__ModuleLoader__.load({
           }
         }))
         const brandText = ctx.locale.bind('fig.brand')
+        ctx.inject(['figProfile'], scope => {
+          const update = () => setProduct(scope.figProfile.getSnapshot()?.host === 'cloud' ? 'Cowork' : 'Desktop')
+          update()
+          scope.effect(() => scope.figProfile.subscribe(update))
+        })
 
         // Branding moves to the desktop title bar; neither sidebar slot draws a logo.
         ctx.slots.inject('sidebar.brand.mark', () => ctx.slots.register(
           { name: 'sidebar.brand.mark', priority: -100 },
           () => null
         ))
+        const titleTheme = { getTheme: () => ctx.theme.getTheme(), subscribeTheme: listener => ctx.on('theme/change', listener) }
         ctx.slots.inject('sidebar.brand.name', () => ctx.slots.register(
-          { name: 'sidebar.brand.name', priority: -100 },
+          { name: 'sidebar.brand.name', priority: -100, inject: () => titleTheme },
           DesktopTitle
         ))
         ctx.slots.inject('conversation.hero.brand.mark', () => ctx.slots.register(

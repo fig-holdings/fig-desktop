@@ -10,11 +10,11 @@ export const scenarioIds = [
   'stop', 'handoff-background-approval', 'subagent', 'goal', 'plan-review', 'queue-steer-stop', 'artifact-open-revise',
   'guidance-page-selfcheck:off', 'guidance-page-selfcheck:on', 'guidance-plain-qa:off', 'guidance-plain-qa:on'
 ]
-/** Every model route runs the same 17 scenarios (launch gate ①). DSH's subagent and compaction follow the session's own
- * route, so a Grok or ChatGPT run exercises that model throughout, without a DeepSeek credential in its profile. */
 /** Launch-gate checks outside the 17 (Codex alignment C3, C7, I5 and the side chat's forwarding guard): run only when
  * named with --only, never part of a full suite. */
 export const extraScenarioIds = ['web-search', 'goal-controls', 'keep-awake', 'side-chat-forward']
+/** Every model route runs the same 17 scenarios (launch gate ①). DSH's subagent and compaction follow the session's own
+ * route, so a Grok or ChatGPT run exercises that model throughout, without a DeepSeek credential in its profile. */
 export const providerSuites = { deepseek: scenarioIds, 'deepseek-api': scenarioIds, grok: scenarioIds, chatgpt: scenarioIds, claude: scenarioIds }
 
 export function declareSuite(provider, only) {

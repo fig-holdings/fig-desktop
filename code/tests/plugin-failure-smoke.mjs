@@ -26,7 +26,6 @@ try {
   app = await launchFig(env)
   const startup = await app.firstWindow()
   const page = await workbenchPage(app, 180_000)
-  await page.getByRole('button', { name: /^(Continue|继续)$/ }).click({ timeout: 20000 }).catch(() => {})
   await page.locator('[data-lexical-editor="true"]').first().waitFor({ timeout: 120_000 })
   await page.screenshot({ path: join(evidence, 'unblocked.png') })
   assert.ok((await manifest()).dsh.profile.bundles.includes('fig-broken-probe'), 'Left selected: nothing needed turning off')

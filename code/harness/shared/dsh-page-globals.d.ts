@@ -6,7 +6,7 @@ declare global {
   interface FigAttentionTarget { sessionId: string; eventIdentity: string; navigationId: string }
 
   interface Window {
-    /** Set by desktop-skin; main reads it for 复制路径 in the native context menu. */
+    /** Set by fig-skin; main reads it for 复制路径 in the native context menu. */
     figFilePathAt?: (x: number, y: number) => string | undefined
     /** Set by shell-bridge; main calls it when a notification is clicked. Input is checked again in the page. */
     __figAttentionNavigate?: (target: FigAttentionTarget) => Promise<{ navigationId?: string; accepted: boolean }>

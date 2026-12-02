@@ -9,6 +9,9 @@ export interface TeamModels {
   platformProviders: string[]
   allowPersonal: boolean
   defaultModel?: { provider: string, model: string }
+  /** Cloud workbench only: providers the product routes through its own proxy besides the organization ones (members'
+   * subscriptions, for example). In the cloud every other provider is a direct one the egress blocks. */
+  cloudProviders?: string[]
 }
 
 const personalOnly = ['deepseek-account', 'fig-grok-oauth', 'fig-chatgpt']
@@ -23,7 +26,10 @@ export function teamModels(value: any): TeamModels {
     ...items.filter((item: any) => item && typeof item === 'object' && item.source === 'platform').map(idOf),
     ...Array.isArray(value?.platformProviders) ? value.platformProviders : []])
   const choice = value?.defaultModel
+  const cloud: unknown[] = Array.isArray(value?.cloudProviders) ? value.cloudProviders : []
+  const cloudProviders = [...new Set(cloud.filter(validId))].slice(0, 128)
   return { organizationProviders, platformProviders: organizationProviders.filter(id => platform.has(id)), allowPersonal: value?.allowPersonal !== false,
+    ...(cloudProviders.length ? { cloudProviders } : {}),
     ...(organizationProviders.includes(choice?.provider) && typeof choice.model === 'string' && choice.model.length > 0
       ? { defaultModel: { provider: choice.provider, model: choice.model } } : {}) }
 }

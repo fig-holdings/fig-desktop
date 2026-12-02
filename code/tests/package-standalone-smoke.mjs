@@ -33,7 +33,7 @@ await mkdir(skills)
 const configs = {
   'fig-instructions': { startupDirectory: root },
   'fig-rule-sources': { startupDirectory: root },
-  'fig-desktop-skin': { startupDirectory: root },
+  'fig-skin': { startupDirectory: root },
   'fig-skills': { directory: skills },
   'fig-shell-bridge': { renderer: { executable: process.execPath, args: [] } }
 }

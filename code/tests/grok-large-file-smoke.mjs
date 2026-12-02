@@ -26,7 +26,6 @@ const started = Date.now()
 try {
   app = await launchFig(env)
   const page = await workbenchPage(app)
-  await page.getByRole('button', { name: /^(Continue|继续)$/ }).click({ timeout: 30_000 })
   await page.getByRole('button', { name: /^选择模型.*DeepSeek/i }).first().click({ timeout: 30_000 })
   await page.getByRole('menuitem', { name: /^模型|^Model/i }).first().click()
   await page.getByRole('menuitemradio', { name: 'Grok 4.7', exact: true }).first().click()

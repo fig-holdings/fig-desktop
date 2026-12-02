@@ -42,7 +42,6 @@ let app, passed = false
 try {
   app = await launchFig(state.env)
   const page = await workbenchPage(app)
-  await page.getByRole('button', { name: /^(Continue|继续)$/ }).click({ timeout: 30_000 })
   async function rpc(endpoint, payload) {
     const result = await page.evaluate(async ({ endpoint, payload }) => (await fetch('/harness-probe/' + endpoint, {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload)

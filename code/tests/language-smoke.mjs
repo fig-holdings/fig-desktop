@@ -13,14 +13,13 @@ await mkdir(evidence, { recursive: true })
 const { profile, env, dshHome } = await isolatedProfile('language')
 let app, passed = false
 const settingsLabel = () => app.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('fig-settings').label)
-// attention, provider-grok, provider-chatgpt and desktop-skin, in the settings navigation.
+// attention, provider-grok, provider-chatgpt and fig-skin, in the settings navigation.
 const pluginLabels = { zh: ['任务动态', 'Grok 账号', 'ChatGPT 账号', '运行环境'], en: ['Task activity', 'Grok account', 'ChatGPT account', 'Runtime'] }
 const navLabels = page => page.locator('nav button, [role="navigation"] button').allTextContents()
 const showsLabels = async (page, labels) => { const shown = await navLabels(page); return labels.every(label => shown.includes(label)) }
 try {
   app = await launchFig(env)
   let page = await workbenchPage(app)
-  await page.getByRole('button', { name: /^(Continue|继续)$/ }).click({ timeout: 30000 }).catch(() => {})
   await page.locator('[data-lexical-editor="true"]').first().waitFor({ timeout: 30000 })
   assert.equal(await settingsLabel(), '设置…')
   await app.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('fig-settings').click())

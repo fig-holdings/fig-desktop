@@ -25,7 +25,6 @@ const openMore = async () => sidebar().getByRole('button', { name: /^(更多|Mor
 try {
   app = await launchFig(state.env)
   page = await workbenchPage(app)
-  await page.getByRole('button', { name: /^(继续|Continue)$/ }).click().catch(() => {})
   const profileManifest = JSON.parse(await readFile(join(state.dshHome, 'profiles/web/package.json'), 'utf8'))
   assert.equal(profileManifest.dependencies['@fig-sample/team-console'], 'link:' + sample, 'Linked from its folder')
   assert.ok(profileManifest.dsh.profile.bundles.includes('@fig-sample/team-console'))
@@ -314,7 +313,6 @@ try {
   const { FIG_DESKTOP_DEV_EDITION, ...teamEnv } = state.env
   app = await launchFig(teamEnv)
   page = await workbenchPage(app)
-  await page.getByRole('button', { name: /^(继续|Continue)$/ }).click({ timeout: 5000 }).catch(() => {})
   await until(async () => (await page.evaluate(() => window.__figSample?.figActivity)) === 2, { timeout: 30000 })
   for (const name of ['任务动态', 'Sample market', 'Team admin']) await sidebar().getByRole('button', { name, exact: true }).first().waitFor({ timeout: 15000 })
   // The descriptor pins no Plugins panel, so it starts in More; the earlier per-Profile choice (shown) wins over that default.
@@ -359,7 +357,6 @@ try {
     app = await launchFig(layerEnv)
   }
   page = await workbenchPage(app)
-  await page.getByRole('button', { name: /^(继续|Continue)$/ }).click({ timeout: 5000 }).catch(() => {})
   await sidebar().getByRole('button', { name: '任务动态', exact: true }).first().click({ timeout: 30000 })
   const businessStopped = page.locator('[data-fig-activity-group-stopped="sample/tasks"]')
   await businessStopped.waitFor({ timeout: 15000 })
@@ -393,7 +390,6 @@ try {
     app = await launchFig(pausedEnv)
   }
   page = await workbenchPage(app)
-  await page.getByRole('button', { name: /^(继续|Continue)$/ }).click({ timeout: 5000 }).catch(() => {})
   await sidebar().getByRole('button', { name: '任务动态', exact: true }).first().click({ timeout: 30000 })
   const pausedLine = page.locator('[data-fig-activity-group-stopped="sample/tasks"]')
   await pausedLine.waitFor({ timeout: 15000 })
@@ -416,7 +412,6 @@ try {
   const { FIG_DESKTOP_DEV_PLUGINS, ...groupEnv } = teamEnv
   app = await launchFig(groupEnv)
   page = await workbenchPage(app)
-  await page.getByRole('button', { name: /^(继续|Continue)$/ }).click({ timeout: 5000 }).catch(() => {})
   await sidebar().getByRole('button', { name: '任务动态', exact: true }).first().click({ timeout: 30000 })
   const stopped = page.locator('[data-fig-activity-group-stopped="sample"]')
   await stopped.waitFor({ timeout: 15000 })

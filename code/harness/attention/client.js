@@ -33,7 +33,7 @@ window.__ModuleLoader__.load({
         const usage = usageStore()
         const extensions = activityExtensions({sessions: sessionStore, usage})
         ctx.provide('figActivity', extensions)
-        // The Profile's edition and Task activity layout, from desktop-skin's figProfile once it is there (none in DSH Web).
+        // The Profile's edition and Task activity layout, from fig-skin's figProfile once it is there (none in DSH Web).
         const profile = profileHolder()
         ctx.inject(['figProfile'], scope => { profile.attach(scope.figProfile); scope.effect(() => () => profile.attach(undefined)) })
         const {ActivityIcon, ActivityPanel} = activityComponents(react, ctx, ctx.figUi, extensions, profile, usage)

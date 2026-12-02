@@ -10,7 +10,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { figCacheRoot, figNpmCache } from './npx-cache.js'
 import { runOwnedAgent } from './owned-agent.js'
 
@@ -39,7 +39,7 @@ export function lockedRelease(manifest, lock) {
 export const runtimeFolder = (root, release) => join(root, `${release.version}-${release.digest}`)
 
 /** The DSH entry in an installed folder, after checking the package there is the expected release. @param {string} folder @param {string} version */
-export function runtimeEntry(folder, version) {
+function runtimeEntry(folder, version) {
   const pkg = JSON.parse(readFileSync(join(folder, 'node_modules', dshPackage, 'package.json'), 'utf8'))
   const bin = typeof pkg.bin === 'string' ? pkg.bin : pkg.bin?.dsh
   if (pkg.name !== dshPackage || pkg.version !== version || typeof bin !== 'string') throw new Error(`Not DSH ${version}: ${folder}`)
@@ -105,10 +105,17 @@ export async function ensureDshRuntime({ manifest, lock, root = dshRuntimeRoot()
 export function staleRuntimes(root, current, { keep = 2, quietMs = 3_600_000, now = Date.now() } = {}) {
   if (!existsSync(root)) return []
   const entries = readdirSync(root, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => join(root, entry.name))
-  const finished = entries.filter(folder => !folder.split('/').at(-1)?.startsWith('.') && existsSync(join(folder, marker)))
-    .map(folder => ({ folder, at: statSync(join(folder, marker)).mtimeMs })).sort((a, b) => b.at - a.at)
+  // Another Fig may rename or remove a folder between the listing and its stat: a vanished folder is skipped.
+  const modified = (/** @type {string} */ path) => statSync(path, { throwIfNoEntry: false })?.mtimeMs
+  const finished = entries.filter(folder => !basename(folder).startsWith('.')).flatMap(folder => {
+    const at = modified(join(folder, marker))
+    return at === undefined ? [] : [{ folder, at }]
+  }).sort((a, b) => b.at - a.at)
   const kept = new Set([current, ...finished.filter(item => item.folder !== current).slice(0, Math.max(keep - 1, 0)).map(item => item.folder)])
-  const stopped = entries.filter(folder => folder.split('/').at(-1)?.startsWith('.install-') && now - statSync(folder).mtimeMs >= quietMs)
+  const stopped = entries.filter(folder => {
+    const at = basename(folder).startsWith('.install-') ? modified(folder) : undefined
+    return at !== undefined && now - at >= quietMs
+  })
   return [...finished.map(item => item.folder).filter(folder => !kept.has(folder)), ...stopped]
 }
 

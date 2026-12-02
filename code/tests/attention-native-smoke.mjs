@@ -20,7 +20,6 @@ try {
   app = bundle ? await launchBundle(bundle, state.env) : await launchFig(state.env)
   report.bundle = bundle ?? null
   const page = await workbenchPage(app, 90000)
-  await page.getByRole('button', {name: /^(Continue|继续)$/}).click()
   const rpc = (prefix, endpoint, payload = {}) => page.evaluate(async ({prefix, endpoint, payload}) => {
     return (await fetch(prefix + '/' + endpoint, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(payload)})).json()
   }, {prefix, endpoint, payload}).then(r => { assert.ok(r.ok, JSON.stringify(r.error)); return r.value })

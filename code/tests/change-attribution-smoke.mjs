@@ -48,8 +48,7 @@ try {
   await mkdir(join(state.profile, 'agents'), {recursive: true})
   delete state.env.DEEPSEEK_API_KEY; delete state.env.DEEPSEEK_BASE_URL
   await writeFile(credential, JSON.stringify({version: 1, records}), {mode: 0o600})
-  let launched = false
-  const launch = async () => {app = await launchFig(state.env); page = await workbenchPage(app); if (!launched) await page.getByRole('button', {name: /^(继续|Continue)$/}).click(); launched = true; await page.locator('[data-slot="sidebar"]').waitFor()}
+  const launch = async () => {app = await launchFig(state.env); page = await workbenchPage(app); await page.locator('[data-slot="sidebar"]').waitFor()}
   await launch()
   const rpc = (prefix, endpoint, payload) => page.evaluate(async ({prefix, endpoint, payload}) => (await fetch(prefix + '/' + endpoint, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(payload)})).json(), {prefix, endpoint, payload}).then(r => {assert.ok(r.ok, JSON.stringify(r.error)); return r.value})
   const probe = (e, p) => rpc('/handoff-probe', e, p), changes = (e, p) => rpc('/change-probe', e, p)

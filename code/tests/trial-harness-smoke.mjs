@@ -24,7 +24,11 @@ try {
   assert.equal(await app.evaluate(({ app }) => app.getVersion()), expected)
   assert.equal(await app.evaluate(({ app }) => app.getPath('userData')), state.profile)
   const page = await workbenchPage(app)
-  await page.getByRole('button', { name: /^(Continue|继续)$/ }).click({ timeout: 30_000 })
+  // The fixed trial path can still hold a pre-change payload; only dismiss that specific legacy dialog.
+  const previewNotice = page.getByRole('dialog', { name: /^(Preview Notice|预览版说明)$/ })
+  const modelButton = page.getByRole('button', { name: /^选择模型/ }).first()
+  await previewNotice.or(modelButton).first().waitFor({ timeout: 30_000 })
+  if (await previewNotice.isVisible()) await previewNotice.getByRole('button', { name: /^(Continue|继续)$/ }).click()
   const editor = page.locator('[contenteditable="true"]').first()
   await page.getByRole('button', { name: /^选择模型/ }).first().waitFor()
   await editor.click()

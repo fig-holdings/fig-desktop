@@ -8,13 +8,12 @@ import { fileURLToPath } from 'node:url'
 import { pnpmVersion } from '../app/main/pnpm-shim.ts'
 import { dshReleasePattern } from '../harness/shared/dsh-range.ts'
 import { figNpmCache } from '../harness/shared/npx-cache.js'
-import { dshRuntimeRoot, ensureDshRuntime, installedRuntime, lockedRelease } from '../harness/shared/dsh-runtime.js'
+import { dshPackage as dshName, dshRuntimeRoot, ensureDshRuntime, installedRuntime, lockedRelease } from '../harness/shared/dsh-runtime.js'
 import { npmCli } from './dsh-cache.mjs'
 
 const defaultCode = fileURLToPath(new URL('..', import.meta.url))
 export const licenseDirectory = 'main/third-party-licenses'
 const configName = 'third-party-licenses.config.json'
-const dshName = '@deepseek-ai/dsh'
 const licenseName = /^(?:licen[cs]es?|licence|copying|unlicense)(?:$|[._-])/i
 const noticeName = /^(?:notice|copyright|third[-_ ]?party[-_ ]?(?:licenses?|notices?))(?:$|[._-])/i
 const categories = {
@@ -127,11 +126,11 @@ function runtimeVersions(code) {
 /**
  * Generate the complete directory as Vite assets. Never resolve packages over the network.
  * Inputs use paths relative to `code/` except for npm caches and packaged native binaries.
- * @param {{code?: string, candidate?: string, cache?: string,
+ * @param {{code?: string, candidate?: string, cache?: string, windowsElectronDist?: string,
  *   electronVersions?: (code: string) => {electron: string, chrome: string}}} options
  */
 export function generateThirdPartyLicenses({
-  code = defaultCode, candidate, cache = process.env.FIG_LICENSE_NPM_CACHE, electronVersions = runtimeVersions
+  code = defaultCode, candidate, cache = process.env.FIG_LICENSE_NPM_CACHE, electronVersions = runtimeVersions, windowsElectronDist
 } = {}) {
   const config = readJson(join(code, configName))
   const files = new Map()
@@ -201,13 +200,16 @@ export function generateThirdPartyLicenses({
   }
 
   const electron = figLock['node_modules/electron']
-  const dist = join(code, 'node_modules/electron/dist')
+  const localDist = join(code, 'node_modules/electron/dist')
+  const dist = windowsElectronDist ?? localDist
   const actual = electronVersions(code)
-  const manifest = readJson(join(dist, '../package.json'))
-  if (actual.electron !== electron?.version || manifest.version !== electron.version || !actual.chrome) {
+  const manifest = readJson(join(localDist, '../package.json'))
+  if (actual.electron !== electron?.version || manifest.version !== electron.version || !actual.chrome ||
+    (windowsElectronDist && readFileSync(join(dist, 'version'), 'utf8').trim() !== electron.version)) {
     throw new Error('Electron download does not match the Fig package lock')
   }
-  const release = `https://github.com/electron/electron/releases/download/v${electron.version}/electron-v${electron.version}-${process.platform}-${process.arch}.zip`
+  const platform = windowsElectronDist ? 'win32-x64' : `${process.platform}-${process.arch}`
+  const release = `https://github.com/electron/electron/releases/download/v${electron.version}/electron-v${electron.version}-${platform}.zip`
   spdx(manifest.license, 'Electron')
   for (const { name, version, license, file } of [
     { name: 'Electron', version: electron.version, license: manifest.license, file: 'LICENSE' },
@@ -249,7 +251,6 @@ export function generateThirdPartyLicenses({
 
   const notice = readEvidence(resolve(code, '../NOTICE'), 'Fig Desktop NOTICE')
   files.set('NOTICE', notice)
-  const platform = `${process.platform}-${process.arch}`
   entries.sort((a, b) => byName(a.name, b.name) || byName(a.version, b.version))
   files.set('manifest.json', JSON.stringify({ schema: 1, platform, dsh, templates, entries }, null, 2) + '\n')
   files.set('index.html', renderIndex(entries, platform, templates))

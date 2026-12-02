@@ -32,7 +32,6 @@ try {
   await page.screenshot({ path: join(evidence, 'first-use.png') })
   // A second start changes nothing.
   await app.close(); app = undefined
-  // The preview notice was dismissed on the first start, so the page is taken as it loads.
   app = await launchFig(state.env); page = await workbenchPage(app)
   await page.getByText('默认工作区').first().waitFor({ timeout: 30_000 })
   checks.stableAfterRestart = Object.keys((await registry()).tables.workspaces).length === 1 && !await exists(join(state.documents, 'deepseek-harness'))

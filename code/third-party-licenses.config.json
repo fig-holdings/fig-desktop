@@ -352,6 +352,21 @@
         }
       ]
     },
+    "@deepseek-ai/libreoffice-kit-darwin-x64@0.2.3": {
+      "integrity": "sha512-vq0Fp7MTlZwV/yxLpmvQmx1uiiozLTjjODmgrOa9WC5WhrSQYZ+M1OiQKI0qbPAjpMZVBzcZvxlAGnDiTrG4jA==",
+      "files": [
+        {
+          "packageFile": "program/LibreOfficeDev.app/Contents/Resources/LICENSE",
+          "sha256": "cf7c3ddc46aa5fc3344aec290e9300dd61b5fddec51548ae35dccbde92b2747b",
+          "source": "https://registry.npmjs.org/@deepseek-ai/libreoffice-kit-darwin-x64/-/libreoffice-kit-darwin-x64-0.2.3.tgz#program/LibreOfficeDev.app/Contents/Resources/LICENSE"
+        },
+        {
+          "packageFile": "program/LibreOfficeDev.app/Contents/Resources/NOTICE",
+          "sha256": "8d34210ebbfaee4ba258ef7b30c3044170f356ab82c8259c81b53860bcdeef7b",
+          "source": "https://registry.npmjs.org/@deepseek-ai/libreoffice-kit-darwin-x64/-/libreoffice-kit-darwin-x64-0.2.3.tgz#program/LibreOfficeDev.app/Contents/Resources/NOTICE"
+        }
+      ]
+    },
     "@deepseek-ai/libreoffice-kit-wasm@0.2.3": {
       "integrity": "sha512-g81zHATxolq/HKRglfrSO2gQgj4RZ//nJo98BcTIs9l8GPU4STNcWwplx5CE6Iy/20lZFbwT9jvGw1Key9xZmg==",
       "files": [
@@ -452,8 +467,43 @@
         }
       ]
     },
+    "@img/sharp-libvips-darwin-x64@1.3.4": {
+      "integrity": "sha512-iR2OKH80yi0U+dUplyh3/xdpFvps6YkCwsXenIJxqxR1v9o+xtKTGbS9H7cps+2Vxjc8B1j96p75NmTGjIhtpQ==",
+      "files": [
+        {
+          "path": "third-party-licenses/upstream/libvips-8.18.7-LGPL-2.1.txt",
+          "source": "https://raw.githubusercontent.com/libvips/libvips/v8.18.7/LICENSE",
+          "sha256": "dc626520dcd53a22f727af3ee42c770e56c97a64fe3adb063799d8ab032fe551"
+        },
+        {
+          "path": "third-party-licenses/upstream/sharp-libvips-build-apache-2.0.txt",
+          "source": "https://raw.githubusercontent.com/lovell/sharp-libvips/ebb95f8add54eee8bed840e3fb587e4cbec857d7/LICENSE",
+          "sha256": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1"
+        },
+        {
+          "path": "third-party-licenses/upstream/sharp-libvips-THIRD-PARTY-NOTICES.md",
+          "source": "https://raw.githubusercontent.com/lovell/sharp-libvips/ebb95f8add54eee8bed840e3fb587e4cbec857d7/THIRD-PARTY-NOTICES.md",
+          "sha256": "6f0d5086e3bcbee12bcdacf5878b31d1104002aeecaeb241d3fff466108082fe"
+        },
+        {
+          "packageFile": "versions.json",
+          "source": "https://registry.npmjs.org/@img/sharp-libvips-darwin-x64/-/sharp-libvips-darwin-x64-1.3.4.tgz#package/versions.json",
+          "sha256": "e2611d5d854815a8b33c8a3d2ec649511a9596ccf16844e8eae7cf81e79881c4"
+        }
+      ]
+    },
     "@koromix/koffi-darwin-arm64@3.1.1": {
       "integrity": "sha512-+Dl0zQDh1Wb55AWOn9hp7K30qgkODvrvN+ZNkFOh81Q0oFX/rpJQtocgjAuYk2zFAcajSeVDumkcHMPwnKSXzA==",
+      "files": [
+        {
+          "path": "third-party-licenses/upstream/koffi-MIT.txt",
+          "source": "https://registry.npmjs.org/koffi/-/koffi-3.1.1.tgz#package/LICENSE.txt",
+          "sha256": "22bcbbbacd739b026a8dc484f62a31484ce4c4e31f3408b60b29b4e41d62b290"
+        }
+      ]
+    },
+    "@koromix/koffi-darwin-x64@3.1.1": {
+      "integrity": "sha512-cDFAKn1qdZBFLrp7dAc9QUDw3l4xAhTJbOdPWWb0LxssVicUdHcRCLZGrDsmPW2tpH6LGNNeLgqRpAoD2Mo8iA==",
       "files": [
         {
           "path": "third-party-licenses/upstream/koffi-MIT.txt",
@@ -587,6 +637,16 @@
         }
       ]
     },
+    "sherpa-onnx-darwin-x64@1.13.8": {
+      "integrity": "sha512-7BLRpjM6w4f9W46/nmkmq8lEKUayhebvcpslCVQ+6QN2uReYlZEMDZlSpXMjme+hUFrPfRz8P3UNq8ep/4d19g==",
+      "files": [
+        {
+          "path": "third-party-licenses/upstream/sherpa-onnx-apache-2.0.txt",
+          "source": "https://raw.githubusercontent.com/csukuangfj/sherpa-onnx/11afbd009a7f8c08f4bcf2fc1b265d0df4670fbf/LICENSE",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        }
+      ]
+    },
     "sherpa-onnx-node@1.13.8": {
       "integrity": "sha512-MsDMBdhLFTZ1GwvcGSSQhnS7g/EA8OMH6IYysCVUOM7j8Icty9KRc0E6YT1A5fWBsZwRfKOeh88QC95aRvS8ag==",
       "files": [
@@ -614,6 +674,66 @@
           "path": "third-party-licenses/upstream/standardwebhooks-MIT.txt",
           "source": "https://raw.githubusercontent.com/standard-webhooks/standard-webhooks/daee8284cfe9d4e435ec16e3e68a8f30084d6aaf/libraries/LICENSE",
           "sha256": "5ec8c7b26b64d881a6706617bed25c049f97f2f35de034c756de8546fd6dbe27"
+        }
+      ]
+    },
+    "@deepseek-ai/libreoffice-kit-win32-x64@0.2.3": {
+      "integrity": "sha512-GMW+m/09Ts0m4gRUjIckeRN48OVYgJI7aLG1uoUHcG3LRPDsKnsyeRo+BSQn8rh4CmWtJg5c6qtl0uSW7b9zEg==",
+      "files": [
+        {
+          "path": "third-party-licenses/spdx/MPL-2.0.txt",
+          "source": "https://raw.githubusercontent.com/spdx/license-list-data/v3.28.0/text/MPL-2.0.txt",
+          "sha256": "66a3107d5ad6a058aab753eaac2047ccb2ed0e39465dd0fe5844da3e300d5172"
+        },
+        {
+          "packageFile": "program/NOTICE",
+          "sha256": "8d34210ebbfaee4ba258ef7b30c3044170f356ab82c8259c81b53860bcdeef7b",
+          "source": "https://registry.npmjs.org/@deepseek-ai/libreoffice-kit-win32-x64/-/libreoffice-kit-win32-x64-0.2.3.tgz#package/program/NOTICE"
+        }
+      ]
+    },
+    "@img/sharp-win32-x64@0.35.5": {
+      "integrity": "sha512-x76eH0vEiHlcMQu8Y8IenntaACtddpT6W0wmXtWrnKcnKI7ME5DdgqhAD6SEWOEl1v2zDvkZDhFA9KnURwpfqg==",
+      "files": [
+        {
+          "path": "third-party-licenses/upstream/libvips-8.18.7-LGPL-2.1.txt",
+          "source": "https://raw.githubusercontent.com/libvips/libvips/v8.18.7/LICENSE",
+          "sha256": "dc626520dcd53a22f727af3ee42c770e56c97a64fe3adb063799d8ab032fe551"
+        },
+        {
+          "path": "third-party-licenses/upstream/sharp-libvips-build-apache-2.0.txt",
+          "source": "https://raw.githubusercontent.com/lovell/sharp-libvips/ebb95f8add54eee8bed840e3fb587e4cbec857d7/LICENSE",
+          "sha256": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1"
+        },
+        {
+          "path": "third-party-licenses/upstream/sharp-libvips-THIRD-PARTY-NOTICES.md",
+          "source": "https://raw.githubusercontent.com/lovell/sharp-libvips/ebb95f8add54eee8bed840e3fb587e4cbec857d7/THIRD-PARTY-NOTICES.md",
+          "sha256": "6f0d5086e3bcbee12bcdacf5878b31d1104002aeecaeb241d3fff466108082fe"
+        },
+        {
+          "packageFile": "versions.json",
+          "sha256": "e2611d5d854815a8b33c8a3d2ec649511a9596ccf16844e8eae7cf81e79881c4",
+          "source": "https://registry.npmjs.org/@img/sharp-win32-x64/-/sharp-win32-x64-0.35.5.tgz#package/versions.json"
+        }
+      ]
+    },
+    "@koromix/koffi-win32-x64@3.1.1": {
+      "integrity": "sha512-KqHPmvj6QILhNyI/To8QSihHsijeVGIYYPBOUnXEpcnH2LuLbargY4Hd6dDeTN3Z90uUUxN+1FWz1UnhVzFOiA==",
+      "files": [
+        {
+          "path": "third-party-licenses/upstream/koffi-MIT.txt",
+          "source": "https://registry.npmjs.org/koffi/-/koffi-3.1.1.tgz#package/LICENSE.txt",
+          "sha256": "22bcbbbacd739b026a8dc484f62a31484ce4c4e31f3408b60b29b4e41d62b290"
+        }
+      ]
+    },
+    "sherpa-onnx-win-x64@1.13.8": {
+      "integrity": "sha512-oZF1c9VPOKtMwn83Bboc5XSWL+76BRoyB3eUuVnCknBKxwSULZU2Foia9VHWzU+n4I12rPsP6z6H9Rp1hD9o8g==",
+      "files": [
+        {
+          "path": "third-party-licenses/upstream/sherpa-onnx-apache-2.0.txt",
+          "source": "https://raw.githubusercontent.com/csukuangfj/sherpa-onnx/11afbd009a7f8c08f4bcf2fc1b265d0df4670fbf/LICENSE",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
         }
       ]
     }

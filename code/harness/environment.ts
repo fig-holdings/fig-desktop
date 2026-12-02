@@ -40,15 +40,21 @@ export async function resolveLaunchProxy(environment: NodeJS.ProcessEnv): Promis
   }
 }
 
+function pathValue(environment: NodeJS.ProcessEnv): string {
+  const key = process.platform === 'win32' ? Object.keys(environment).find(key => key.toUpperCase() === 'PATH') : 'PATH'
+  return key ? environment[key] ?? '' : ''
+}
+
 /**
  * Where Fig looks for the user's command-line tools, without running shell startup files:
  * PATH first, then the usual install locations. `before` and `after` add tool-specific folders.
  */
 export function executableDirectories(environment: NodeJS.ProcessEnv, { before = [], after = [] }: { before?: string[], after?: string[] } = {}): string[] {
   const home = homedir()
+  const defaults = process.platform === 'win32' ? [join(environment.ProgramFiles ?? 'C:\\Program Files', 'nodejs')]
+    : [join(home, '.local/node/bin'), '/opt/homebrew/bin', '/usr/local/bin']
   return [...new Set([
-    ...(environment.PATH ?? '').split(delimiter), ...before,
-    join(home, '.local/node/bin'), '/opt/homebrew/bin', '/usr/local/bin', ...after
+    ...pathValue(environment).split(delimiter), ...before, ...defaults, ...after
   ].filter(isAbsolute))]
 }
 
@@ -83,11 +89,13 @@ export function supportsDsh(version: string): boolean {
 }
 
 /** Locate a user's runtime without executing shell startup files. */
-export async function findNodeRuntime(environment: NodeJS.ProcessEnv = process.env): Promise<NodeRuntime> {
+export async function findNodeRuntime(environment: NodeJS.ProcessEnv = process.env,
+  { onlyBin, accept }: { onlyBin?: string; accept?: (runtime: NodeRuntime) => Promise<boolean> } = {}): Promise<NodeRuntime> {
   const home = homedir()
-  const bins = executableDirectories(environment, { after: [join(home, '.volta/bin'), join(home, '.asdf/shims')] })
+  const windows = process.platform === 'win32'
+  const bins = onlyBin ? [onlyBin] : executableDirectories(environment, { after: windows ? [] : [join(home, '.volta/bin'), join(home, '.asdf/shims')] })
   const nvmRoot = join(environment.NVM_DIR || join(home, '.nvm'), 'versions/node')
-  try {
+  if (!onlyBin && !windows) try {
     const versions = await readdir(nvmRoot)
     for (const version of versions.sort().reverse()) bins.push(join(nvmRoot, version, 'bin'))
   } catch {
@@ -95,19 +103,30 @@ export async function findNodeRuntime(environment: NodeJS.ProcessEnv = process.e
   }
   for (const bin of bins) {
     try {
-      const node = await realpath(join(bin, 'node'))
+      const node = await realpath(join(bin, windows ? 'node.exe' : 'node'))
       await access(node, constants.X_OK)
-      const npx = await realpath(join(bin, 'npx'))
-      const npm = await realpath(join(bin, 'npm'))
-      const env: NodeJS.ProcessEnv = { ...environment, PATH: [bin, dirname(node), environment.PATH ?? '', '/usr/bin', '/bin'].join(delimiter) }
+      const npmDirectory = windows ? join(bin, 'node_modules', 'npm', 'bin') : bin
+      const npx = await realpath(join(npmDirectory, windows ? 'npx-cli.js' : 'npx'))
+      let npm = await realpath(join(npmDirectory, windows ? 'npm-cli.js' : 'npm'))
+      const env: NodeJS.ProcessEnv = { ...environment }
+      if (windows) for (const key of Object.keys(env)) if (key.toUpperCase() === 'PATH') delete env[key]
+      env.PATH = [bin, dirname(node), pathValue(environment), ...windows ? [] : ['/usr/bin', '/bin']].filter(Boolean).join(delimiter)
       // Electron-as-Node is not a replacement for the user's installed Node/npm.
       delete env.ELECTRON_RUN_AS_NODE
       // Only the discovery probe skips user preloads/options. Preserve them for DSH and tools.
       const probeEnvironment = { ...env }
       delete probeEnvironment.NODE_OPTIONS
-      const { stdout } = await execFileAsync(node, ['--version'], { env: probeEnvironment, timeout: 5000 })
+      const { stdout } = await execFileAsync(node, ['--version'], { env: probeEnvironment, timeout: 5000, windowsHide: true })
       const version = stdout.trim()
-      if (supportsDsh(version)) return { node, npx, npm, version, environment: env }
+      // DSH's install runs `node <npm> ci`, so npm must be npm's own script. A version manager's shim (asdf, volta)
+      // resolves to a shell script or binary instead: take npm-cli.js from the Node the shim runs.
+      if (!npm.endsWith('.js')) {
+        const real = (await execFileAsync(node, ['-p', 'process.execPath'], { env: probeEnvironment, timeout: 5000, windowsHide: true })).stdout.trim()
+        npm = join(dirname(real), '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js')
+        await access(npm, constants.R_OK)
+      }
+      const runtime = { node, npx, npm, version, environment: env }
+      if (supportsDsh(version) && (!accept || await accept(runtime))) return runtime
     } catch {
       // A missing/broken candidate is skipped; all failures produce one actionable result below.
     }

@@ -30,8 +30,8 @@ export async function acceptPackage(bundle, build, evidence) {
   try {
     app = await launchFig(state.env, {appPath})
     const page = await workbenchPage(app)
-    await page.getByRole('button', {name: /^(继续|Continue)$/}).click({timeout: 60_000})
     await page.locator('[data-slot="sidebar"]').waitFor({timeout: 60_000})
+    await page.getByRole('button', {name: /^(选择工作区|Choose workspace)$/}).click({trial: true, timeout: 60_000})
     await page.screenshot({path: join(evidence, 'startup.png')})
     await app.close()
     app = undefined

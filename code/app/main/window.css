@@ -1,0 +1,55 @@
+/*
+ * Fig's window chrome for the DSH workbench on macOS, inserted into the DSH page by the main process: only what the
+ * Electron window needs (the hidden title bar's drag strip and app regions, room for the traffic lights, full screen)
+ * and the desktop placement of the product title, page navigation and sidebar toggles. Fig's page look itself (top bar
+ * and cards, settings dialog, welcome, sidebar foot) is fig-skin's (harness/fig-skin/client-page-css.js), which also
+ * runs where there is no window (the cloud workbench). A local adaptation of DSH 0.2.2's markup:
+ * recheck it whenever DSH changes; tests/sidebar-rail-smoke.mjs and tests/settings-smoke.mjs cover it.
+ *
+ * The sidebar toggle and collapsed rail are matched by the `_toggle`/`_collapsed` fragments of their module class
+ * names, which DSH leaves no attribute for. sidebar-rail-smoke fails when they stop matching.
+ *
+ * The main process sets data-fig-fullscreen on <html> in full screen, where the traffic lights and
+ * the space reserved for them go away. The name is `fullScreenAttribute` in
+ * harness/shared/page-contract.ts; CSS cannot import it, so keep the two in step.
+ *
+ * Injected only on macOS (app/main/dsh-view.ts); the Windows window keeps its native caption and places the top row
+ * with the cloud workbench's rules (harness/fig-skin/client-cloud-css.js).
+ */
+
+/*
+ * Title bar. macOS hides it, so the traffic lights sit over the top of the DSH sidebar. DSH marks
+ * its sidebar logo row and conversation header with data-window-drag but only styles them for its
+ * own desktop app (data-platform, which also needs that app's keyboard bridge). Fig makes them
+ * draggable, adds a top strip, and moves the sidebar below the lights.
+ */
+html::before { content: ''; position: fixed; inset: 0 0 auto; height: 24px; z-index: 2147483647; pointer-events: none; -webkit-app-region: drag; }
+[data-window-drag] { -webkit-app-region: drag; }
+button, a, input, textarea, select, [role=button], [role=menuitem], [role=tab], [contenteditable=true] { -webkit-app-region: no-drag; }
+
+/* Placement of fig-skin's top row (its look is in harness/fig-skin/client-page-css.js) right of the traffic lights. */
+[data-fig-product-title] { left: 96px; -webkit-app-region: drag; }
+[data-fig-page-navigation] { left: 184px; -webkit-app-region: no-drag; }
+html[data-fig-fullscreen] [data-fig-page-navigation] { display: none; }
+html:not([data-fig-fullscreen]) [data-sidebar-collapsed] [data-slot="main.conversation"] header[data-window-drag] { padding-left: 72px; }
+html body [data-fig-rail-toggle] { left: 84px; -webkit-app-region: no-drag; }
+html[data-fig-fullscreen] [data-fig-rail-toggle] { left: 12px; top: 4px; }
+html[data-fig-fullscreen]:has([data-sidebar-collapsed]) [data-slot="main.conversation"] header[data-window-drag] { padding-left: 52px; }
+html[data-fig-fullscreen]:has([data-sidebar-collapsed]) :has(> [data-slot="main"]):not(:has([data-slot="main.conversation"])) { margin-top: 36px; }
+html[data-fig-fullscreen] [data-fig-product-title] { display: none; }
+html[data-fig-fullscreen] [data-slot="sidebar"] [data-window-drag]:has(> button[class*="_toggle"]) { height: 36px; }
+
+/* Room for the traffic lights above the sidebar (the top bar itself is fig-skin's). */
+html:not([data-fig-fullscreen]) [data-slot="sidebar"] > div { padding-top: 50px; }
+
+/*
+ * Sidebar toggle. Collapsed, the fig-skin plugin's open-sidebar button leads the header, right
+ * of the lights, and the rail drops DSH's logo/toggle row and starts with New session. Expanded, the
+ * collapse button moves up to the traffic-light row, still at the sidebar's right edge; that row is
+ * where back/forward buttons would go later. Its hit area grows from DSH's 28px to the 36px of the
+ * rail buttons, with the icon centre unchanged.
+ */
+html:not([data-fig-fullscreen]) {
+  [data-slot="sidebar"] > div:not([class*="_collapsed"]) { position: relative; }
+  [data-slot="sidebar"] > div:not([class*="_collapsed"]) [data-window-drag] button[class*="_toggle"] { position: absolute; top: 5px; right: calc(var(--dsh-sidebar-inline-padding, 12px) - 4px); width: 36px; height: 36px; border-radius: var(--dsw-radius-md); }
+}

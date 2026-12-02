@@ -21,7 +21,6 @@ const report = {status: 'fail', startedAt: new Date().toISOString(), scope: 'Syn
 let app, page, held
 try {
   app = await launchFig(state.env); page = await workbenchPage(app)
-  await page.getByRole('button', {name: /^(继续|Continue)$/}).click()
   const billing = {usedPercent: 2, period: 'weekly', periodEnd: '2099-01-01T00:00:00Z', source: 'live', fetchedAt: new Date().toISOString()}
   await page.route('**/fig-grok/billing', route => route.fulfill({json: {ok: true, value: {billing}}}))
   await app.evaluate(({Menu}) => Menu.getApplicationMenu().getMenuItemById('fig-settings').click())

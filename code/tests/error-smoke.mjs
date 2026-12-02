@@ -24,7 +24,7 @@ try {
   await page.waitForFunction(() => Array.from(document.images).every(image => image.complete && image.naturalWidth > 0))
   await page.evaluate(() => document.fonts.ready)
   assert.equal(await page.locator('.wordmark img').getAttribute('alt'), 'Fig Desktop')
-  assert.deepEqual(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize()), [440, 340])
+  assert.deepEqual(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize()), [520, 480])
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
   await page.locator('.diagnostics summary').click()
   await page.locator('.diagnostics pre').waitFor({ state: 'visible' })

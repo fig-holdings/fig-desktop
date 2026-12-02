@@ -19,7 +19,6 @@ let app
 try {
   app = await launchBundle(bundle, state.env)
   const page = await workbenchPage(app, 90000)
-  await page.getByRole('button', { name: /^(继续|Continue)$/ }).click()
   const rpc = async (endpoint, payload) => {
     const r = await page.evaluate(async ({ endpoint, payload }) => (await fetch('/handoff-probe/' + endpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) })).json(), { endpoint, payload })
     assert.ok(r.ok, JSON.stringify(r.error))

@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { coworkConnection, type CoworkGrant } from '../app/main/cowork-login'
 import { startCoworkPluginBridge } from '../app/main/cowork-plugin-bridge'
+// @ts-expect-error Host JS is checked separately by tsconfig.plugins.json.
+import { coworkTeamCapability } from '../harness/shell-bridge/index.js'
 
 test('Cowork enrolls only members, signs renewal with the enrolled device, and keeps the same Profile on sign-out', async () => {
   const records = new Map<string, unknown>()
@@ -33,22 +35,22 @@ test('Cowork enrolls only members, signs renewal with the enrolled device, and k
     const body = options?.body && JSON.parse(String(options.body))
     assert.equal(url.origin, 'https://team.example')
     assert.equal(options?.redirect, 'error')
-    if (url.pathname === '/api/desktop/session') return Response.json({member:'one', name:'Test Member',
+    if (url.pathname === '/api/desktop/v1/session') return Response.json({member:'one', name:'Test Member',
       organization: invited ? {id:'tenant', name:'Team', adminConsolePath} : null, models: {organizationProviders: ['org', 'fig-chatgpt']} })
-    if (url.pathname === '/api/desktop/devices') {
+    if (url.pathname === '/api/desktop/v1/devices') {
       enrolled++
       publicKey = body.publicKey
       profile = body.profile
       return Response.json({id:'device', ...pluginGrant('plugin-initial', 75_000)})
     }
-    if (url.pathname === '/api/desktop/session/refresh') {
+    if (url.pathname === '/api/desktop/v1/session/refresh') {
       assert.equal(body.refresh_token, 'renew-one')
       checkProof(url.pathname, 'POST', body.refresh_token, headers)
       renewed++
       return Response.json({access_token:'updated-token', refresh_token:'renew-two', expires_in:600})
     }
     if (url.pathname.endsWith('/plugin-credential')) {
-      if (revoked) return Response.json({ error: { code: 'device_revoked' } }, { status: 403 })
+      if (revoked) return Response.json({ type: '/problems/unauthenticated', title: 'Device revoked', status: 401, code: 'unauthenticated', desktopCode: 'device_revoked' }, { status: 401 })
       assert.equal(headers.get('authorization'), 'Bearer updated-token')
       checkProof(url.pathname, 'POST', String(options?.body), headers)
       pluginRenewed++
@@ -58,8 +60,8 @@ test('Cowork enrolls only members, signs renewal with the enrolled device, and k
       revokeBody = body
       return new Response(null, { status: 204 })
     }
-    assert.equal(url.pathname, '/api/desktop/devices/device')
-    if (revoked) return Response.json({ error: { code: 'device_revoked', message: 'server detail' } }, { status: 403 })
+    assert.equal(url.pathname, '/api/desktop/v1/devices/device')
+    if (revoked) return Response.json({ type: '/problems/forbidden', title: 'Forbidden', status: 403, code: 'forbidden', detail: 'server detail' }, { status: 403 })
     return Response.json({ id: 'device', profile, status: 'active', registeredAt: '1970-01-01T00:00:00Z', lastSeenAt: '1970-01-01T00:00:00Z' })
   }, () => now)
 
@@ -68,15 +70,31 @@ test('Cowork enrolls only members, signs renewal with the enrolled device, and k
   invited = true
   const first = await client.current()
   assert.ok(first.profile)
-  const get = { method: 'GET', path: '/api/team/sample?page=2' }
-  const put = { method: 'PUT', path: '/api/team/sample', bodySha256: createHash('sha256').update('{"a":1}').digest('base64url') }
+  const get = { method: 'GET', path: '/team/v1/sample?page=2' }
+  const put = { method: 'PUT', path: '/team/v1/sample', bodySha256: createHash('sha256').update('{"a":1}').digest('base64url') }
   const before = await client.authorizeTeamRequest(profile, get)
   assert.equal(before.origin, config.origin)
   assert.equal(before.headers.authorization, 'Bearer plugin-initial')
-  checkProof('/api/team/sample', 'GET', '', new Headers(before.headers))
+  checkProof('/team/v1/sample', 'GET', '', new Headers(before.headers))
   await assert.rejects(client.authorizeTeamRequest('another-profile', get), CoworkAuthorizationExpired)
-  for (const path of ['/api/desktop/session', '//outside.example/api/team/read', '/api/team/../desktop/admin', '/api/team/a%2fb'])
+  for (const path of ['/api/desktop/v1/session', '//outside.example/team/v1/read', '/team/v1/../desktop/admin', '/team/v1/a%2fb'])
     await assert.rejects(client.authorizeTeamRequest(profile, { method: 'GET', path }), /COWORK_TEAM_REQUEST/)
+  // Confirmation contract v1: the person's own action is signed only once main says the person agreed.
+  const publish = { method: 'POST', path: '/team/v1/items/item-1/publish', bodySha256: put.bodySha256, confirm: { action: 'publish', target: 'Task title' } }
+  assert.equal(before.headers['x-cowork-confirm'], undefined)
+  await assert.rejects(client.authorizeTeamRequest(profile, publish), /COWORK_CONFIRM_DECLINED/)
+  await assert.rejects(client.authorizeTeamRequest(profile, { ...publish, confirm: { action: 'progress', target: 'Task title' } }, true), /COWORK_TEAM_REQUEST/)
+  const confirmed = await client.authorizeTeamRequest(profile, publish, true)
+  const confirmKey = createPublicKey({key: Buffer.from(publicKey, 'base64url'), type:'spki', format:'der'})
+  const confirmText = (action: string, digest: string) => Buffer.from(['cowork-confirm/v1', action, 'POST', '/team/v1/items/item-1/publish', digest,
+    confirmed.headers['x-cowork-time'], confirmed.headers['x-cowork-nonce']].join('\n'), 'utf8')
+  const signature = Buffer.from(confirmed.headers['x-cowork-confirm'], 'base64url')
+  assert.equal(verify(null, confirmText('publish', put.bodySha256), confirmKey, signature), true)
+  assert.equal(verify(null, confirmText('approve', put.bodySha256), confirmKey, signature), false)
+  checkProof('/team/v1/items/item-1/publish', 'POST', '{"a":1}', new Headers(confirmed.headers))
+  const bodiless = await client.authorizeTeamRequest(profile, { method: 'POST', path: '/team/v1/splits/s-1/activate', confirm: { action: 'split_activate', target: 'Plan' } }, true)
+  assert.equal(verify(null, Buffer.from(['cowork-confirm/v1', 'split_activate', 'POST', '/team/v1/splits/s-1/activate', '-',
+    bodiless.headers['x-cowork-time'], bodiless.headers['x-cowork-nonce']].join('\n')), confirmKey, Buffer.from(bodiless.headers['x-cowork-confirm'], 'base64url')), true)
   assert.deepEqual(first.identity.models.organizationProviders, ['org'])
   assert.equal(enrolled, 1)
   assert.equal(first.identity.organization?.adminConsoleUrl, undefined)
@@ -99,7 +117,7 @@ test('Cowork enrolls only members, signs renewal with the enrolled device, and k
   checkProof(put.path, 'PUT', '{"a":1}', new Headers(one.headers))
   assert.notEqual(one.headers['x-cowork-nonce'], two.headers['x-cowork-nonce'])
   revoked = true
-  await assert.rejects(client.current(undefined, {registeredOnly:true}), { name: 'Error', message: 'device_revoked' })
+  await assert.rejects(client.current(undefined, {registeredOnly:true}), { name: 'Error', message: 'forbidden' })
   await assert.rejects(client.authorizeTeamRequest(profile, get), CoworkAuthorizationExpired)
   assert.doesNotMatch(JSON.stringify(records.get('device')), /plugin-updated/)
   // Re-enable the mock device to exercise the user's separate, explicit revocation action.
@@ -120,16 +138,68 @@ test('Cowork Host bridge requires its one-launch capability and closes on stop',
     return { origin: 'https://team.example', headers: { authorization: 'Bearer synthetic-plugin' }, expiresAt: '2026-12-24T00:00:00Z' }
   })
   const url = `http://127.0.0.1:${bridge.port}/authorize`
-  const send = (headers: Record<string, string>) => fetch(url, { method: 'POST', headers, body: JSON.stringify({ method: 'GET', path: '/api/team/test' }) })
+  const send = (headers: Record<string, string>) => fetch(url, { method: 'POST', headers, body: JSON.stringify({ method: 'GET', path: '/team/v1/test' }) })
   assert.equal((await send({})).status, 404)
   assert.equal((await send({ authorization: `Bearer ${cap}`, origin: 'http://127.0.0.1:1' })).status, 404)
   assert.deepEqual(calls, [])
   const response = await send({ authorization: `Bearer ${cap}` })
   assert.equal(response.headers.get('cache-control'), 'no-store')
   assert.equal((await response.json()).headers.authorization, 'Bearer synthetic-plugin')
-  assert.deepEqual(calls, ['/api/team/test'])
+  assert.deepEqual(calls, ['/team/v1/test'])
   stop.abort()
   await assert.rejects(send({ authorization: `Bearer ${cap}` }))
+})
+
+test('Cowork Host bridge asks the person before authorizing a confirmed action, and signs nothing when declined', async t => {
+  const stop = new AbortController()
+  t.after(() => stop.abort())
+  const cap = 'b'.repeat(64)
+  const asked: unknown[] = [], signed: boolean[] = []
+  let answer = true
+  const authorize = async (_request: any, confirmed: boolean) => {
+    signed.push(confirmed)
+    return { origin: 'https://team.example', headers: { authorization: 'Bearer synthetic-plugin' }, expiresAt: '2026-12-24T00:00:00Z' }
+  }
+  const managed = { job: async () => ({ expiresAt: '2026-12-24T00:00:00Z' }),
+    confirm: async (action: unknown, target: unknown) => { asked.push([action, target]); return answer } }
+  const send = (port: number, body: unknown) => fetch(`http://127.0.0.1:${port}/authorize`, { method: 'POST',
+    headers: { authorization: `Bearer ${cap}` }, body: JSON.stringify(body) })
+  const bridge = await startCoworkPluginBridge(cap, stop.signal, authorize, managed)
+  const request = { method: 'POST', path: '/team/v1/items/item-1/publish', confirm: { action: 'publish', target: 'Task title' } }
+  assert.equal((await send(bridge.port, request)).status, 200)
+  assert.deepEqual(asked, [['publish', 'Task title']])
+  assert.deepEqual(signed, [true])
+  answer = false
+  assert.equal((await send(bridge.port, request)).status, 409)
+  assert.deepEqual(signed, [true])
+  // A plain request is not asked about and is not marked confirmed.
+  assert.equal((await send(bridge.port, { method: 'GET', path: '/team/v1/items' })).status, 200)
+  assert.equal(asked.length, 2)
+  assert.deepEqual(signed, [true, false])
+  // A personal-style Host bridge (not managed) has no dialog, so a confirmed action is refused.
+  const unmanaged = await startCoworkPluginBridge(cap, stop.signal, authorize)
+  assert.equal((await send(unmanaged.port, request)).status, 409)
+  assert.deepEqual(signed, [true, false])
+  // The Host side (shell-bridge `coworkTeam.authorize`) turns the refusal into COWORK_CONFIRM_DECLINED for the plugin.
+  const team = coworkTeamCapability(bridge.port, cap, true)
+  await assert.rejects(team.authorize(request), /COWORK_CONFIRM_DECLINED/)
+  answer = true
+  assert.equal((await team.authorize(request)).headers.authorization, 'Bearer synthetic-plugin')
+})
+
+test('Cowork Host bridge logs why a request failed with 503, and nothing for an expired sign-in', async t => {
+  const stop = new AbortController()
+  t.after(() => stop.abort())
+  const cap = 'c'.repeat(64), lines: string[] = []
+  let fail: Error = new Error('COWORK_PLUGIN_CREDENTIAL')
+  const bridge = await startCoworkPluginBridge(cap, stop.signal, async () => { throw fail }, undefined, line => lines.push(line))
+  const send = () => fetch(`http://127.0.0.1:${bridge.port}/authorize`, { method: 'POST',
+    headers: { authorization: `Bearer ${cap}` }, body: JSON.stringify({ method: 'GET', path: '/team/v1/items' }) })
+  assert.equal((await send()).status, 503)
+  assert.deepEqual(lines, ['Cowork plugin bridge /authorize failed: COWORK_PLUGIN_CREDENTIAL'])
+  fail = new CoworkAuthorizationExpired()
+  assert.equal((await send()).status, 401)
+  assert.equal(lines.length, 1)
 })
 
 test('a vault record the keychain can no longer open reads as missing, so Cowork asks to sign in again', async t => {
@@ -145,4 +215,97 @@ test('a vault record the keychain can no longer open reads as missing, so Cowork
   assert.equal(await vault.read('session'), undefined)
   const session = new CoworkSession(coworkConnection({ issuer: 'https://cowork.example', origin: 'https://cowork.example', clientId: 'fig' }, false)!, vault)
   await assert.rejects(session.current(), CoworkAuthorizationExpired)
+})
+
+test('each member keeps their own device on this Mac: another member signing in parks it, and the first gets it back', async () => {
+  const records = new Map<string, unknown>()
+  const vault = {
+    async read<T>(key: string) { return structuredClone(records.get(key)) as T | undefined },
+    async save(key: string, value: unknown) { records.set(key, structuredClone(value)) },
+    async clear(key: string) { records.delete(key) }
+  }
+  const registered: { member: string, profile: string, label?: string }[] = []
+  const devices = new Map<string, { member: string, profile: string }>()
+  const config = coworkConnection({ issuer: 'https://login.example/realms/test', origin: 'https://team.example', clientId: 'desktop' }, false)!
+  const client = new CoworkSession(config, vault, async (input, options) => {
+    const url = new URL(String(input)), headers = new Headers(options?.headers)
+    const member = headers.get('authorization')!.replace('Bearer token-', '')
+    if (url.pathname === '/api/desktop/v1/session') return Response.json({ member, name: member, organization: { id: 'tenant', name: 'Team' }, models: {} })
+    if (url.pathname === '/api/desktop/v1/devices') {
+      const body = JSON.parse(String(options?.body))
+      const id = 'device-' + (registered.length + 1)
+      registered.push({ member, profile: body.profile, label: body.label })
+      devices.set(id, { member, profile: body.profile })
+      return Response.json({ id, pluginCredential: 'plugin-' + id, pluginCredentialExpiresAt: new Date(Date.now() + 600_000).toISOString() })
+    }
+    const id = decodeURIComponent(url.pathname.split('/').pop()!)
+    const device = devices.get(id)!
+    return Response.json({ id, profile: device.profile, status: 'active', registeredAt: '1970-01-01T00:00:00Z', lastSeenAt: '1970-01-01T00:00:00Z' })
+  }, Date.now, 'Fig Desktop test · macOS · arm64')
+  const grant = (member: string): CoworkGrant => ({ access: 'token-' + member, refresh: 'refresh-' + member, expires: Date.now() + 600_000 })
+  const a = await client.current(grant('alice'))
+  const b = await client.current(grant('bob'))
+  assert.notEqual(b.profile, a.profile)
+  const again = await client.current(grant('alice'))
+  assert.equal(again.profile, a.profile, 'alice is back on her own Profile')
+  assert.deepEqual(registered.map(item => item.member), ['alice', 'bob'], 'no new device for alice')
+  assert.equal(registered[0]!.label, 'Fig Desktop test · macOS · arm64')
+  const backToBob = await client.current(grant('bob'))
+  assert.equal(backToBob.profile, b.profile)
+  assert.equal(registered.length, 2)
+})
+
+test('a tentative 401 keeps the plugin grant and credential for the second look; a final one or a revoked device drops them', async () => {
+  for (const [route, code, tentative, kept] of [
+    ['/api/desktop/v1/session', 'unauthenticated', true, true],
+    ['/api/desktop/v1/devices/device', 'unauthenticated', true, true],
+    ['/api/desktop/v1/devices/device', 'unauthenticated', false, false],
+    ['/api/desktop/v1/devices/device', 'device_revoked', true, false],
+  ] as const) {
+    const records = new Map<string, unknown>()
+    const vault = {
+      async read<T>(key: string) { return structuredClone(records.get(key)) as T | undefined },
+      async save(key: string, value: unknown) { records.set(key, structuredClone(value)) },
+      async clear(key: string) { records.delete(key) }
+    }
+    let refuse = false
+    const config = coworkConnection({ issuer: 'https://login.example/realms/test', origin: 'https://team.example', clientId: 'desktop' }, false)!
+    const client = new CoworkSession(config, vault, async input => {
+      const url = new URL(String(input))
+      if (refuse && url.pathname === route)
+        return Response.json({ type: '/problems/unauthenticated', status: 401, code: 'unauthenticated', desktopCode: code }, { status: 401 })
+      if (url.pathname === '/api/desktop/v1/session') return Response.json({ member: 'one', name: 'Member', organization: { id: 'tenant', name: 'Team' } })
+      if (url.pathname === '/api/desktop/v1/devices') return Response.json({ id: 'device', pluginCredential: 'token', pluginCredentialExpiresAt: new Date(Date.now() + 600_000).toISOString() })
+      if (url.pathname === '/api/desktop/v1/devices/device') return Response.json({ id: 'device', status: 'active' })
+      throw new Error('unexpected ' + url.pathname)
+    })
+    await client.current({ access: 'a', refresh: 'r', expires: Date.now() + 600_000 })
+    records.set('plugin-grant', { marker: true })
+    refuse = true
+    await assert.rejects(client.current(undefined, { registeredOnly: true, tentative }), CoworkAuthorizationExpired)
+    const label = `${route} ${code} tentative=${tentative}`
+    assert.equal(records.has('plugin-grant'), kept, label)
+    assert.equal(Boolean((records.get('device') as { pluginCredential?: unknown })?.pluginCredential), kept, label)
+  }
+})
+
+test('a confirmed action without a display target is signed as one with a target; another target type is refused', async () => {
+  const records = new Map<string, unknown>()
+  const vault = {
+    async read<T>(key: string) { return structuredClone(records.get(key)) as T | undefined },
+    async save(key: string, value: unknown) { records.set(key, structuredClone(value)) },
+    async clear(key: string) { records.delete(key) }
+  }
+  const config = coworkConnection({ issuer: 'https://login.example/realms/test', origin: 'https://team.example', clientId: 'desktop' }, false)!
+  const client = new CoworkSession(config, vault, async input => {
+    const url = new URL(String(input))
+    if (url.pathname === '/api/desktop/v1/session') return Response.json({ member: 'one', name: 'Member', organization: { id: 'tenant', name: 'Team' } })
+    if (url.pathname === '/api/desktop/v1/devices') return Response.json({ id: 'device', pluginCredential: 'token', pluginCredentialExpiresAt: new Date(Date.now() + 600_000).toISOString() })
+    throw new Error('unexpected ' + url.pathname)
+  })
+  const { profile } = await client.current({ access: 'a', refresh: 'r', expires: Date.now() + 600_000 })
+  const request = { method: 'POST', path: '/team/v1/items/item-1/publish' }
+  const untargeted = await client.authorizeTeamRequest(profile!, { ...request, confirm: { action: 'publish' } }, true)
+  assert.ok(untargeted.headers['x-cowork-confirm'])
+  await assert.rejects(client.authorizeTeamRequest(profile!, { ...request, confirm: { action: 'publish', target: 7 as unknown as string } }, true), /COWORK_TEAM_REQUEST/)
 })

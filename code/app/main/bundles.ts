@@ -63,10 +63,12 @@ export interface BundlePlan {
 export function planBundles(profile: WebProfileManifest | undefined, sources: Record<string, string>, names: Record<string, string>, dshHome: string): BundlePlan {
   const dependencies = profile?.dependencies ?? {}
   const selected = new Set(profile?.bundles ?? [])
-  const ours = `link:${placementRoot(dshHome)}/`
+  const normalized = (spec: string) => process.platform === 'win32' ? spec.replaceAll('\\', '/') : spec
+  const ours = normalized(`link:${placementRoot(dshHome)}/`)
   const shipped = new Set(Object.values(names))
-  const add = Object.entries(names).filter(([folder, name]) => dependencies[name] !== `link:${sources[folder]}`).map(([folder]) => sources[folder])
-  const remove = Object.entries(dependencies).filter(([name, spec]) => !shipped.has(name) && typeof spec === 'string' && spec.startsWith(ours)).map(([name]) => name)
+  const add = Object.entries(names).filter(([folder, name]) => normalized(dependencies[name] ?? '') !== normalized(`link:${sources[folder]}`)).map(([folder]) => sources[folder])
+  const remove = Object.entries(dependencies).filter(([name, spec]) => !shipped.has(name) && typeof spec === 'string' &&
+    normalized(spec).startsWith(ours)).map(([name]) => name)
   const keepOff = Object.entries(names).filter(([, name]) => Object.hasOwn(dependencies, name) && !selected.has(name)).map(([, name]) => name)
   return { add, remove, keepOff }
 }

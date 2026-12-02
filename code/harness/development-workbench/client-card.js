@@ -246,10 +246,9 @@ export function card(wb) {
     const [missing, setMissing] = useState(false)
     const showOutput = () => {
       const header = document.querySelector(`[data-conversation-session="${CSS.escape(sessionId)}"]`)?.parentElement
-      // DSH 0.2.2-rc.3 marks the trigger's count (data-job-count); rc.1, the verified release Fig runs, has no marker,
-      // so there the band's disclosure button is the trigger.
-      const band = '[data-slot="conversation.session.header.actions"] button[aria-expanded]'
-      const trigger = header?.querySelector(band + ':has([data-job-count])') ?? header?.querySelector(band)
+      // DSH 0.2.2-rc.5 marks the trigger's count (data-job-count). The rc.1 fallback (the band's first disclosure
+      // button) is at tag dsh-compat/0.2.2-rc.1; without the marker no other button is clicked.
+      const trigger = header?.querySelector('[data-slot="conversation.session.header.actions"] button[aria-expanded]:has([data-job-count])')
       setMissing(!(trigger instanceof HTMLElement))
       if (trigger instanceof HTMLElement) trigger.click()
     }

@@ -13,7 +13,7 @@ export const version = 1
 /**
  * Colours: DSH theme tokens, plus Fig's accent and status tints that read in both themes. `accent` (Fig orange, one value
  * in both themes) is for fills, rings, heat map steps and focus rings; orange *text* takes `accentText`, the theme's
- * brand text (#b64000 light, #ff8a4c dark, desktop-skin/client-brand.js), since #ff6a1a on the light surfaces is below
+ * brand text (#b64000 light, #ff8a4c dark, fig-skin/client-brand.js), since #ff6a1a on the light surfaces is below
  * 3:1. `accentHover` and `onAccent` are an orange fill's hover and the text on it; `accentWash` and `accentLine` the
  * tint and line of a selected or tagged item. Outside Fig the fallbacks apply.
  */

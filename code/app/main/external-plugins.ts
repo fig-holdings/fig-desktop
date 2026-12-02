@@ -7,7 +7,7 @@ import { satisfies } from '../../harness/shared/dsh-range.ts'
 import { errorText } from '../../harness/shared/log'
 import type { ExternalPluginState, TeamPluginOff } from '../../harness/shared/profile-contract.ts'
 import { deselectBundles, readWebProfile, selectBundles } from './web-profile'
-import { groupName, type ExternalPluginEntry, type TrustedKey } from './profile'
+import { coworkBase, coworkGroup, groupName, packageName, type ExternalPluginEntry, type TrustedKey } from './profile'
 
 // Plugins from outside Fig's build, installed into a Profile through the same path as Fig's own bundles (bundles.ts):
 // `dsh plugin --profile web add <folder>` links the folder and selects it. The Profile descriptor (profile.ts) lists
@@ -60,10 +60,11 @@ async function readInstallRecord(dshHome: string): Promise<InstallRecord> {
 
 /** Fig's own package names and DSH's: an external plugin may not take them. */
 const reservedName = (name: string) => name.startsWith('@deepseek-ai/') || /^@local\/dsh-/.test(name)
-const packageName = /^(@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/
 
 /** A readable reason in both languages for the page and the log. */
 export const reason = (zh: string, en: string) => `${zh} / ${en}`
+/** A check failure whose kind the plugin page and Cowork's status report need, without reading the message. */
+class CheckFailure extends Error { constructor(message: string, readonly failure: 'package_missing' | 'engines_mismatch') { super(message) } }
 
 /** Checks that `folder` is a standard DSH plugin bundle that runs on `dshRelease`. Returns its name and version.
  * `fig`: the package is an update of one of Fig's own (plugin-updates.ts), so Fig's names are expected, not refused. */
@@ -102,7 +103,7 @@ export async function checkPackage(folder: string, dshRelease: string, { fig = f
   if (typeof range !== 'string') throw new Error(reason('package.json 未声明 engines.dsh', 'package.json declares no engines.dsh'))
   const fits = satisfies(dshRelease, range)
   if (fits === undefined) throw new Error(reason(`无法识别 engines.dsh 范围「${range}」`, `Unreadable engines.dsh range "${range}"`))
-  if (!fits) throw new Error(reason(`engines.dsh「${range}」不包含 Fig 使用的 DSH ${dshRelease}`, `engines.dsh "${range}" excludes DSH ${dshRelease}, which Fig runs`))
+  if (!fits) throw new CheckFailure(reason(`engines.dsh「${range}」不包含 Fig 使用的 DSH ${dshRelease}`, `engines.dsh "${range}" excludes DSH ${dshRelease}, which Fig runs`), 'engines_mismatch')
   const membership = manifest.fig ?? manifest.figCowork
   const { group, layer, plugin: named, title } = membershipOf(manifest)
   const requires = membership?.requires && typeof membership.requires === 'object' && !Array.isArray(membership.requires)
@@ -143,12 +144,14 @@ export function verifyArchive(archive: Buffer, signature: any, keys: readonly Tr
   return digest
 }
 
-function untar(archive: string, into: string): Promise<void> {
+function untar(archive: Buffer, into: string): Promise<void> {
   return new Promise((resolve, reject) => {
     // bsdtar refuses `..` members and strips leading slashes by default; the archive is already verified.
-    const child = spawn('tar', ['-xzf', archive, '-C', into], { stdio: ['ignore', 'ignore', 'pipe'] })
+    const child = spawn('tar', ['-xzf', '-', '-C', into], { stdio: ['pipe', 'ignore', 'pipe'] })
     let error = ''
     child.stderr.on('data', chunk => { error += chunk })
+    child.stdin.on('error', reject)
+    child.stdin.end(archive)
     child.once('error', reject)
     child.once('close', code => code === 0 ? resolve() : reject(new Error(reason('插件包无法解压', 'The package could not be unpacked') + ': ' + error.slice(-200))))
   })
@@ -156,22 +159,27 @@ function untar(archive: string, into: string): Promise<void> {
 
 /** Verifies and unpacks a signed package once, under `<root>/<hash>/` (by default <DSH_HOME>/fig/external/); returns its
  * package folder. */
-export async function unpackSigned(archivePath: string, keys: readonly TrustedKey[], dshHome: string, root = externalRoot(dshHome)): Promise<string> {
-  const archive = await readFile(archivePath).catch(() => { throw new Error(reason('找不到插件包文件', 'The package file was not found')) })
+export async function unpackSigned(archivePath: string, keys: readonly TrustedKey[], dshHome: string, root = externalRoot(dshHome),
+  expected?: NonNullable<ExternalPluginEntry['managed']>): Promise<string> {
+  const archive = await readFile(archivePath).catch(() => { throw new CheckFailure(reason('找不到插件包文件', 'The package file was not found'), 'package_missing') })
   const signature = await readJsonFile(archivePath + '.sig.json')
   if (!signature) throw new Error(reason('缺少签名文件 <插件包>.sig.json', 'No <package>.sig.json signature'))
+  if (expected && (archive.byteLength !== expected.size || signature.keyId !== expected.keyId || signature.sha256 !== expected.sha256))
+    throw new Error(reason('插件包与授权清单不符', 'The package does not match the authorized manifest'))
   const digest = verifyArchive(archive, signature, keys)
-  const target = join(root, digest.slice(0, 16))
+  const target = join(root, expected ? digest : digest.slice(0, 16))
   // npm pack places the package under package/.
   const folder = join(target, 'package')
-  if (await stat(folder).then(() => true, () => false)) return folder
+  // A managed launch loads the verified archive bytes again, rather than trusting files left in an old extraction.
+  if (!expected && await stat(folder).then(() => true, () => false)) return folder
   const incoming = target + '.incoming-' + process.pid
   await rm(incoming, { recursive: true, force: true })
   await mkdir(incoming, { recursive: true })
   try {
-    await untar(archivePath, incoming)
+    await untar(archive, incoming)
     if (!await stat(join(incoming, 'package')).then(item => item.isDirectory(), () => false))
       throw new Error(reason('插件包应按 npm pack 格式，内容位于 package/ 下', 'The archive must be npm pack output, with its files under package/'))
+    if (expected) await rm(target, { recursive: true, force: true })
     await rename(incoming, target)
   } catch (error) {
     await rm(incoming, { recursive: true, force: true })
@@ -190,6 +198,7 @@ export interface ExternalOptions {
   plugin: (args: string[]) => Promise<void>
   /** The organization's unavailable business plugins (team Profiles): not loaded, with the cause. */
   teamPlugins?: Readonly<Record<string, TeamPluginOff>>
+  managedCowork?: boolean
   log?: (line: string) => void
 }
 
@@ -211,6 +220,8 @@ export function unavailableText(title: string, off: TeamPluginOff): string {
     return reason(`平台因${zh}暂停了业务插件 ${title}${why ? '：' + why : ''}`, `The platform paused the business plugin ${title} for ${en}${why ? ': ' + why : ''}`)
   }
   if (off.off === 'unsubscribed') return reason(`未订阅业务插件 ${title}，请租户管理员订阅`, `The business plugin ${title} is not subscribed; ask your tenant admin to subscribe`)
+  if (off.off === 'member') return reason(`业务插件 ${title} 未对你开放`, `The business plugin ${title} is not available to you`)
+  if (off.off === 'requires') return reason(`业务插件 ${title} 所需的插件不可用`, `A dependency of the business plugin ${title} is unavailable`)
   return reason(`组织未启用业务插件 ${title}`, `Your organization has not enabled the business plugin ${title}`)
 }
 
@@ -218,22 +229,36 @@ export function unavailableText(title: string, off: TeamPluginOff): string {
 const unitOf = (state: Pick<ExternalPluginState, 'group' | 'plugin'>) => state.group ? state.plugin ? `${state.group}/${state.plugin}` : state.group : undefined
 
 /** Installs, updates and removes the Profile's external plugins; returns each one's state for this launch. */
-export async function ensureExternalPlugins({ entries, trustedKeys, dshHome, dshRelease, plugin, teamPlugins = {}, log, onWorkbenchProvider }: ExternalOptions & {
+export async function ensureExternalPlugins({ entries, trustedKeys, dshHome, dshRelease, plugin, teamPlugins = {}, managedCowork, log, onWorkbenchProvider }: ExternalOptions & {
   onWorkbenchProvider?: (entry: WorkbenchProviderEntry) => void
 }): Promise<ExternalPluginState[]> {
   const record = await readInstallRecord(dshHome)
   // Nothing listed and nothing installed before: leave the Profile and the record untouched.
-  if (!entries.length && !Object.keys(record.installed).length) return []
+  if (!managedCowork && !entries.length && !Object.keys(record.installed).length) return []
   const states: ExternalPluginState[] = []
   const wanted = new Map<string, { folder: string, required: boolean, requires: Record<string, string>, state: ExternalPluginState }>()
   for (const entry of entries) {
+    const managed = entry.managed
     const state: ExternalPluginState = { source: entry.source.kind, origin: entry.source.kind === 'directory' ? entry.source.path : basename(entry.source.path),
       required: entry.required, status: 'failed', ...entry.group ? { group: entry.group } : {}, ...entry.group && entry.plugin ? { plugin: entry.plugin } : {} }
+    if (managed) Object.assign(state, { name: managed.name, version: managed.version, sha256: managed.sha256, keyId: managed.keyId })
     states.push(state)
     let folder: string | undefined
     try {
-      folder = entry.source.kind === 'directory' ? entry.source.path : await unpackSigned(entry.source.path, trustedKeys, dshHome)
+      if (managed?.failure) {
+        state.failure = managed.failure
+        throw new Error(managed.failure === 'key_untrusted' ? reason('签名密钥不受信任', 'Signing key is not trusted') :
+          managed.failure === 'package_missing' ? reason('无法取得插件包', 'The package could not be downloaded') : reason('插件包签名校验失败', 'The package signature does not verify'))
+      }
+      const keys = managed ? trustedKeys : trustedKeys.filter(key => key.channel !== 'test')
+      if (managed) state.failure = 'signature_invalid'
+      folder = entry.source.kind === 'directory' ? entry.source.path : await unpackSigned(entry.source.path, keys, dshHome, undefined, managed)
+      state.failure = 'manifest_invalid'
       const { name, version, description, group, plugin: business, pluginTitle, requires } = await checkPackage(folder, dshRelease)
+      if (managed && (name !== managed.name || version !== managed.version || group !== entry.group || business !== entry.plugin))
+        throw new Error(reason('插件包身份与授权清单不符', 'Package identity does not match the authorized manifest'))
+      if (managedCowork && !managed && (name.startsWith('@fig-cowork/') || group === coworkGroup))
+        throw new Error(reason('协作版插件必须来自授权清单', 'Cowork plugins must come from the authorized manifest'))
       Object.assign(state, { name, version }, description ? { description } : {})
       if (group && entry.group && group !== entry.group)
         throw new Error(reason(`包声明的插件组 ${group} 与描述文件的 ${entry.group} 不一致`, `The package's group ${group} differs from the descriptor's ${entry.group}`))
@@ -244,13 +269,20 @@ export async function ensureExternalPlugins({ entries, trustedKeys, dshHome, dsh
       else if (group) delete state.plugin
       if (wanted.has(name)) throw new Error(reason(`与另一个来源的 ${name} 重名`, `Another source already provides ${name}`))
       wanted.set(name, { folder, required: entry.required, requires, state })
+      delete state.failure
     } catch (error) {
       state.reason = errorText(error)
+      if (error instanceof CheckFailure) state.failure = error.failure
       // A verified package that fails a later check (engines.dsh, bundle) still says which business plugin it belongs
       // to: read that from its manifest so only that plugin stops, as when the descriptor names it.
-      if (folder && !state.plugin) await businessOf(folder, entry.group).then(found => { if (found) Object.assign(state, found) }, () => undefined)
+      if (!managed && folder && !state.plugin) await businessOf(folder, entry.group).then(found => { if (found) Object.assign(state, found) }, () => undefined)
       log?.(`External plugin ${state.origin} not installed: ${state.reason}`)
     }
+  }
+
+  if (managedCowork && !states.some(state => state.name === coworkBase && state.group === coworkGroup)) {
+    states.push({ name: coworkBase, source: 'package', origin: coworkBase, group: coworkGroup, required: true,
+      status: 'failed', failure: 'package_missing', reason: reason('授权清单缺少协作版基础能力', 'The authorized manifest is missing the Cowork base package') })
   }
 
   // A package whose `requires` are not met fails like any other check. Removing one can break another that needs it,
@@ -258,15 +290,22 @@ export async function ensureExternalPlugins({ entries, trustedKeys, dshHome, dsh
   for (let removed = true; removed;) {
     removed = false
     for (const [name, item] of [...wanted]) {
+      // A dependency paused this launch (it did not activate last time, suspendRequired) is as unavailable as a missing
+      // one: the package that needs it stops with it (Fig Cowork NOTICE 2026-12-02, B13; PRD 03 R07).
+      const paused = (dependency: string) => Object.hasOwn(record.suspended, dependency) && wanted.get(dependency)?.required
       const unmet = Object.entries(item.requires).find(([dependency, range]) => {
         const version = wanted.get(dependency)?.state.version
-        return !version || satisfies(version, range) !== true
+        const business = wanted.get(dependency)?.state.plugin
+        return !version || paused(dependency) || business && Object.hasOwn(teamPlugins, business) || satisfies(version, range) !== true
       })
       if (!unmet) continue
       const [dependency, range] = unmet, found = wanted.get(dependency)?.state.version
-      item.state.reason = found ? reason(`需要 ${dependency} ${range}，当前是 ${found}`, `Needs ${dependency} ${range}; found ${found}`)
+      item.state.requires = dependency
+      item.state.reason = paused(dependency) ? reason(`需要 ${dependency}，但它本次启动已暂停`, `Needs ${dependency}, which is paused this launch`)
+        : found ? reason(`需要 ${dependency} ${range}，当前是 ${found}`, `Needs ${dependency} ${range}; found ${found}`)
         : reason(`需要 ${dependency} ${range}，但它没有装入`, `Needs ${dependency} ${range}, which is not installed`)
       log?.(`External plugin ${name} not installed: ${item.state.reason}`)
+      item.state.failure = 'requires_unmet'
       wanted.delete(name)
       removed = true
     }
@@ -308,7 +347,11 @@ export async function ensureExternalPlugins({ entries, trustedKeys, dshHome, dsh
   const selected = new Set(before?.bundles ?? [])
   // Only what this module installed earlier is removed; a plugin the user added on the Plugins page is theirs.
   const remove = Object.entries(record.installed).filter(([name, spec]) => !wanted.has(name) && dependencies[name] === spec).map(([name]) => name)
+  const unmanaged = managedCowork ? [...selected].filter(name => name.startsWith('@fig-cowork/') && !wanted.has(name)) : []
   const add = [...wanted.values()].filter(item => dependencies[item.state.name!] !== `link:${item.folder}`)
+  const replaced = managedCowork ? add.map(item => item.state.name!).filter(name => name.startsWith('@fig-cowork/') && selected.has(name)) : []
+  await deselectBundles(dshHome, [...unmanaged, ...replaced, ...stoppedNames].filter(name => selected.has(name)))
+    .catch(error => { if (managedCowork && before && [...unmanaged, ...replaced, ...stoppedNames].some(name => selected.has(name))) throw error })
   // An optional plugin the user switched off stays off after it is linked again.
   const keepOff = [...wanted.values()].filter(item => !item.required && Object.hasOwn(dependencies, item.state.name!) && !selected.has(item.state.name!)).map(item => item.state.name!)
   const required = [...wanted.values()].filter(item => item.required && !groupStopped(item.state) && !switchedOff(item.state)).map(item => item.state.name!)
@@ -330,18 +373,31 @@ export async function ensureExternalPlugins({ entries, trustedKeys, dshHome, dsh
     const linked = after?.dependencies[name] === `link:${item.folder}`
     if (linked) installed[name] = `link:${item.folder}`
     const stop = groupStopped(item.state)
-    if (!linked) item.state.reason = reason('未能装入 Profile，详见启动诊断', 'Could not be linked into the Profile; see the startup diagnostics')
-    else if (stop) Object.assign(item.state, { status: record.suspended[stop.name] ? 'suspended' : 'failed' })
+    if (!linked) Object.assign(item.state, { failure: 'link_failed', reason: reason('未能装入 Profile，详见启动诊断', 'Could not be linked into the Profile; see the startup diagnostics') })
+    else if (stop) Object.assign(item.state, { status: record.suspended[stop.name] ? 'suspended' : 'failed', failure: name === stop.name ? 'load_failed' : 'unit_stopped' })
     else if (switchedOff(item.state)) {
       const off = switchedOff(item.state)!
       Object.assign(item.state, { status: 'disabled', unavailable: off, reason: unavailableText(item.state.pluginTitle ?? item.state.plugin!, off) })
     }
     else if (record.suspended[name] && item.required) Object.assign(item.state, { status: 'suspended', reason: record.suspended[name] })
     else item.state.status = after?.bundles.includes(name) ? 'ready' : 'off'
-    if (onWorkbenchProvider && item.state.status === 'ready' && item.state.source === 'package') {
-      const provider = await workbenchProvider(item.folder)
-      if (provider) onWorkbenchProvider(provider)
-    }
+  }
+  if (managedCowork) {
+    const base = states.find(state => state.group === coworkGroup && !state.plugin)
+    const blocked = (after?.bundles ?? []).filter(name => name.startsWith('@fig-cowork/') &&
+      (base?.status !== 'ready' || !states.some(state => state.name === name && state.status === 'ready')))
+    if (blocked.length) await deselectBundles(dshHome, blocked)
+    if (base?.status !== 'ready') for (const state of states) if (state.plugin && state.group === coworkGroup && state.status === 'ready')
+      Object.assign(state, { status: 'disabled', unavailable: { active: false, off: 'requires' }, reason: unavailableText(state.plugin, { active: false, off: 'requires' }) })
+    const present = new Set(states.filter(state => state.group === coworkGroup).map(state => state.plugin))
+    for (const [business, off] of Object.entries(teamPlugins)) if (!present.has(business))
+      states.push({ source: 'package', origin: business, group: coworkGroup, plugin: business, required: true,
+        status: 'disabled', unavailable: off, reason: unavailableText(business, off) })
+  }
+  if (onWorkbenchProvider) for (const [name, item] of wanted) {
+    if (item.state.status !== 'ready' || item.state.source !== 'package' || managedCowork && name !== '@fig-cowork/rd') continue
+    const provider = await workbenchProvider(item.folder)
+    if (provider) onWorkbenchProvider(provider)
   }
   // Suspension lasts one launch; installed names are remembered so a later removal from the descriptor uninstalls them.
   await writeRecord(recordPath(dshHome), { installed, suspended: {} })

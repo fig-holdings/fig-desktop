@@ -1,12 +1,12 @@
 // The names Fig's main process (app/main/) and its page plugins in the DSH page agree on. Main reaches
 // the page only through executeJavaScript and window-open/navigation requests, so each convention is a
 // plain string; both sides import it from here. The page globals are typed in dsh-page-globals.d.ts.
-// app/main/workbench.css cannot import and repeats the `pageAttributes` it styles by hand; a unit test
+// app/main/window.css and fig-skin/client-page-css.js cannot import it and repeat the `pageAttributes` they style by hand; a unit test
 // (tests/page-contract.test.ts) checks that every data-fig-* attribute there is listed below.
 
 /** Page global: the absolute path of the changed-file card under (x, y), for the native 复制路径 item. */
 export const filePathAtGlobal = 'figFilePathAt'
-/** Window event main dispatches for the app menu's Settings…; desktop-skin opens Fig's Runtime section. */
+/** Window event main dispatches for the app menu's Settings…; fig-skin opens Fig's Runtime section. */
 export const openSettingsEvent = 'fig:open-settings'
 /** Window CustomEvent main dispatches while a native directory change runs; `detail.busy` is a boolean. */
 export const directoryStatusEvent = 'fig:directory-status'
@@ -24,35 +24,40 @@ export const directoryNonceGlobal = '__figDirectoryNonce'
 export const directoryActionUrl = (kind: string, nonce: string | undefined): string => directoryActionPrefix + kind + '/' + (nonce ?? '')
 
 /**
- * The data-fig-* attributes Fig's page plugins put on the DSH page that main's window chrome (app/main/workbench.css)
- * styles, by who sets them. Renaming one means changing its setter and workbench.css together.
+ * The data-fig-* attributes Fig's page plugins put on the DSH page that main's window chrome (app/main/window.css) or fig-skin's page look (fig-skin/client-page-css.js, client-cloud-css.js)
+ * styles, by who sets them. Renaming one means changing its setter and those styles together.
  */
 export const pageAttributes = {
   /** Main, on <html> while the window is in full screen (no traffic lights to clear). */
   fullScreen: 'data-fig-fullscreen',
+  /** On <html>: `cloud` from fig-skin in the cloud workbench (Profile `host: cloud`), `windows` from shell-bridge in Fig
+   * Desktop's Windows window; client-cloud-css.js places the brand row by it. */
+  host: 'data-fig-host',
   /** desktop-brand: the product name in the top bar, and the welcome mark (`hero-mark`). */
   productTitle: 'data-fig-product-title',
+  /** desktop-brand: the 「i」 of 「Fig」 in the product title; only the cloud workbench colors it (client-cloud-css.js). */
+  brandLetter: 'data-fig-brand-letter',
   brand: 'data-fig-brand',
   /** desktop-brand: the welcome headline's group (variant 0 or 1), the replaced headline and the added subtitle. */
   welcome: 'data-fig-welcome',
   welcomeHeadline: 'data-fig-welcome-headline',
   welcomeSubtitle: 'data-fig-welcome-subtitle',
-  /** desktop-skin: back and forward buttons in the top bar. */
+  /** fig-skin: back and forward buttons in the top bar. */
   pageNavigation: 'data-fig-page-navigation',
-  /** desktop-skin: the collapsed rail's open-sidebar button in the conversation header. */
+  /** fig-skin: the collapsed rail's open-sidebar button in the conversation header. */
   railToggle: 'data-fig-rail-toggle',
-  /** desktop-skin: team plugins' sections in the settings dialog's list, and the first of them carrying the label. */
+  /** fig-skin: team plugins' sections in the settings dialog's list, and the first of them carrying the label. */
   settingsGroup: 'data-fig-settings-group',
   settingsGroupFirst: 'data-fig-settings-group-first',
-  /** desktop-skin: the settings gear at the sidebar foot. */
+  /** fig-skin: the settings gear at the sidebar foot. */
   sidebarSettings: 'data-fig-sidebar-settings',
-  /** desktop-skin: the Cowork account button in the team settings launcher. */
+  /** fig-skin: the Cowork account button in the team settings launcher. */
   coworkTrigger: 'data-fig-cowork-trigger',
-  /** desktop-skin: Fig's sidebar open/close icons inside DSH's buttons. */
+  /** fig-skin: Fig's sidebar open/close icons inside DSH's buttons. */
   sidebarIcon: 'data-fig-sidebar-icon',
-  /** desktop-skin: the signed-out account trigger's label. */
+  /** fig-skin: the signed-out account trigger's label. */
   signIn: 'data-fig-sign-in',
-  /** desktop-skin: 在本地打开 in the session's … menu. */
+  /** fig-skin: 在本地打开 in the session's … menu. */
   openLocal: 'data-fig-open-local',
   /** composer: the next-step suggestion in the empty input's placeholder. */
   nextStep: 'data-fig-next-step'

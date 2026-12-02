@@ -1,6 +1,6 @@
 import { realpathSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { dshRuntimeRoot, ensureDshRuntime, readRuntimeLock } from '../harness/shared/dsh-runtime.js'
+import { dshPackage, dshRuntimeRoot, ensureDshRuntime, readRuntimeLock } from '../harness/shared/dsh-runtime.js'
 
 /** npm's CLI script for this Node: the one running this script under `npm run`, else the one beside Node. */
 export function npmCli() {
@@ -16,7 +16,7 @@ export function npmCli() {
  */
 export async function lockFolder(code, version) {
   for (const folder of [process.env.FIG_DSH_CANDIDATE_LOCK, join(code, 'dsh-runtime')]) {
-    if (folder && (await readRuntimeLock(folder)).manifest.dependencies['@deepseek-ai/dsh'] === version) return folder
+    if (folder && (await readRuntimeLock(folder)).manifest.dependencies[dshPackage] === version) return folder
   }
   throw new Error(`No lockfile for DSH ${version}: run npm run dsh:verify -- ${version}`)
 }

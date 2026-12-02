@@ -3,7 +3,7 @@ import { isAbsolute, join } from 'node:path'
 import { acceptedDsh } from '../dsh-versions'
 
 // DSH has no default-workspace getter or setter, so Fig reads its on-disk registry
-// (DSH_HOME/storages/workspace.json, unit `workspace` v2, as of DSH 0.2.2-rc.1). A local adaptation:
+// (DSH_HOME/storages/workspace.json, unit `workspace` v2, as of DSH 0.2.2-rc.5). A local adaptation:
 // only on a release Fig verified (or the candidate it started), and only when the whole file has the
 // shape Fig knows. Re-check on each DSH upgrade (npm run dsh:verify).
 

@@ -6,7 +6,12 @@ export type EditionAction = 'personal' | 'team' | 'signOut' | 'check' | 'removeD
 export interface EditionState {
   edition: 'personal' | 'team'
   available: boolean
-  screen?: 'signing-in' | 'waiting' | 'expired' | 'unavailable'
+  /** A Cowork sign-in is stored on this Mac. Only the file is checked (opening it would ask the keychain); it may have expired. */
+  signedIn?: boolean
+  /** not-wired: Cowork answered 501 not_wired (the route is in the contract, not built yet); clock: this Mac's time is off. */
+  screen?: 'signing-in' | 'waiting' | 'expired' | 'unavailable' | 'not-wired' | 'clock'
+  /** Cowork's own text for the person when it gave one (problem+json `reason`), shown as is. */
+  reason?: string
   name?: string
   organization?: string
   adminConsoleUrl?: string

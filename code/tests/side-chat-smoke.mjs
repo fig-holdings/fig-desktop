@@ -41,7 +41,6 @@ async function mainMessage(id, text, response) {
 try {
   app = await launchFig(env)
   page = await workbenchPage(app)
-  await page.getByRole('button', { name: /^(Continue|继续)$/ }).click({ timeout: 30000 }).catch(() => {})
   const { id: main, workspaceId } = await probe('parent', { workspacePath: workspace, cwd, preset: 'workspace-write', route: model, title: 'side probe' })
   await page.evaluate(id => window.__figAttentionNavigate({ sessionId: id, navigationId: 'side-chat-smoke', eventIdentity: 'synthetic' }), main)
   const mainEditor = page.locator('[data-slot="main.conversation"] [data-lexical-editor="true"]').first()

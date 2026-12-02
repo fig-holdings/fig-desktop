@@ -37,7 +37,6 @@ try {
   browser = await chromium.connectOverCDP(addresses.chrome)
   const context = browser.contexts()[0]
   const page = await wait(() => context.pages().find(p => p.url().startsWith('http://127.0.0.1:')))
-  await page.getByRole('button', {name: /^(Continue|继续)$/}).click()
   await page.locator('[data-slot="sidebar"]').waitFor()
   report.workbenchLoaded = true
   const result = await page.evaluate(async () => (await fetch('/fig-attention/info', {method: 'POST', headers: {'content-type': 'application/json'}, body: '{}'})).json())

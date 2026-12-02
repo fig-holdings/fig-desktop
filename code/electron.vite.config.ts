@@ -1,6 +1,7 @@
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
 import { defineConfig } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import { build as viteBuild, type Plugin } from 'vite'
@@ -11,15 +12,26 @@ import { checkFigModules, generateThirdPartyLicenses } from './scripts/third-par
 const root = fileURLToPath(new URL('.', import.meta.url))
 // The Fig release a feature package is built with; a plugin update applies only to it (app/main/plugin-updates.ts).
 const appVersion: string = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8')).version
+// The About window's release date: when package.json's version last changed in Git. It stays the same for every commit
+// of a release, so a plugin-only change still leaves main's bundle unchanged (scripts/plugin-update.mjs).
+const releaseDate = (() => {
+  try {
+    return execFileSync('git', ['log', '-1', '--format=%cI', '-G', '"version":', '--', 'package.json'],
+      { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null
+  } catch { return null }
+})()
 const verification = process.env.FIG_VERIFICATION_BUILD === '1'
-const output = resolve(root, verification ? '../work/build-verification' : '../work/build')
-// Host entries Rollup bundles together: the app, the host scripts of Fig's own packages (harness/plugins.ts, `bundle:
-// false`) and the shared owned-agent runner, kept as its own file because it starts its supervisor by path. Feature
-// packages (`bundle: true`) are built one by one instead (bundleHostEntry), so each can be packed and updated alone.
+const invite = process.env.FIG_INVITE_BUILD === '1'
+const windowsElectronDist = process.env.FIG_WINDOWS_ELECTRON_DIST
+if (verification && invite) throw new Error('Invite builds cannot enable verification overrides')
+if (windowsElectronDist && !invite) throw new Error('The Windows dist is only used by the pilot build')
+const output = resolve(root, windowsElectronDist ? '../work/build-windows-pilot' : invite ? '../work/build-invite' : verification ? '../work/build-verification' : '../work/build')
+// Host entries Rollup bundles together: the app and the shared owned-agent runner, kept as its own file because it
+// starts its supervisor by path. Every Fig package's host scripts (harness/plugins.ts) are built one by one instead
+// (bundleHostEntry), self-contained: feature packages (`bundle: true`) so each can be packed and updated alone, and all
+// of them so the cloud image can copy a package folder without the app's shared chunks (deploy/build-image.mjs).
 const hostEntries = {
   index: resolve(root, 'app/main/index.ts'),
-  ...Object.fromEntries(figPlugins.filter(plugin => !plugin.bundle).flatMap(({ name, entries }) =>
-    entries.map(entry => [name + '/' + entry, resolve(root, 'harness', name, entry + '.js')]))),
   'shared/owned-agent': resolve(root, 'harness/shared/owned-agent.js'),
   'shared/owned-agent-supervisor': resolve(root, 'harness/shared/owned-agent-supervisor.js')
 }
@@ -66,7 +78,7 @@ async function bundleHostEntry(entry: string, define: Record<string, string>) {
 
 export default defineConfig(({ command }) => {
   let inventory: ReturnType<typeof generateThirdPartyLicenses> | undefined
-  const licenses = () => inventory ??= generateThirdPartyLicenses({ code: root, candidate: dshCandidate() })
+  const licenses = () => inventory ??= generateThirdPartyLicenses({ code: root, candidate: dshCandidate(), windowsElectronDist })
   const licenseAudit: Plugin = {
     name: 'fig-check-bundled-licenses',
     generateBundle(_, bundle) {
@@ -80,7 +92,7 @@ export default defineConfig(({ command }) => {
   const mainDefine = { __FIG_VERIFICATION_BUILD__: JSON.stringify(verification), __FIG_DSH_CANDIDATE__: JSON.stringify(dshCandidate() ?? null) }
   return {
   main: {
-    define: mainDefine,
+    define: { ...mainDefine, __FIG_INVITE_BUILD__: JSON.stringify(invite), __FIG_RELEASE_DATE__: JSON.stringify(releaseDate) },
     plugins: [licenseAudit, {
       name: 'fig-plugin-assets',
       async buildStart() {
@@ -124,9 +136,9 @@ export default defineConfig(({ command }) => {
             this.emitFile({ type: 'asset', fileName: plugin + '/' + file, source })
           }
         }
-        // Feature packages' host scripts, each self-contained. One that runs agents through owned-agent.js gets its
+        // Every package's host scripts, each self-contained. One that runs agents through owned-agent.js gets its
         // own copy of the supervisor, which owned-agent starts from beside itself.
-        for (const { name: plugin, entries } of figPlugins.filter(item => item.bundle)) {
+        for (const { name: plugin, entries } of figPlugins) {
           let supervised = false
           for (const entry of entries) {
             const chunk = await bundleHostEntry(resolve(root, 'harness', plugin, entry + '.js'), mainDefine)

@@ -80,15 +80,22 @@ export function cachedFileOpener(home, run = runOpen) {
 }
 
 /** Only this Host can ask main for the headers of a specific Cowork team request. */
-export function coworkTeamCapability(port, token) {
-  return Object.freeze({ version: 1, async authorize(request) {
-    const response = await fetch(`http://127.0.0.1:${port}/authorize`, {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(35_000),
+export function coworkTeamCapability(port, token, managed = false) {
+  async function call(route, request) {
+    const response = await fetch(`http://127.0.0.1:${port}/${route}`, {
+      // A confirmation waits for the person: main's dialog allows 120 seconds (Cowork confirmation contract v1).
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(route === 'confirm' || request?.confirm ? 150_000 : 35_000),
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(request)
     })
-    if (!response.ok) throw new Error(response.status === 401 ? 'COWORK_AUTH_EXPIRED' : 'COWORK_TEAM_UNAVAILABLE')
+    // 409: the person declined `authorize({ ..., confirm })`, or it timed out; nothing was signed.
+    if (!response.ok) throw new Error(response.status === 401 ? 'COWORK_AUTH_EXPIRED' : response.status === 409 ? 'COWORK_CONFIRM_DECLINED' : 'COWORK_TEAM_UNAVAILABLE')
     return response.json()
-  } })
+  }
+  return Object.freeze({ version: 1, authorize: request => call('authorize', request),
+    ...managed ? {
+      authorizeLocalJob: request => call('local-job', request),
+      confirmAction: async request => (await call('confirm', request)).confirmed === true
+    } : {} })
 }
 
 /** @param {any} ctx @param {{ renderer?: { executable?: string, args?: string[] }, profile?: any, coworkOrigin?: string, teamModels?: any }} [config] */
@@ -108,7 +115,7 @@ export function apply(ctx, config = {}) {
     ...profile ? { profile } : {},
     ...profile?.edition === 'team' ? { teamModels: teamModels(config.teamModels) } : {},
     ...profile?.edition === 'team' && bootstrap && process.platform === 'darwin' ? { openCachedFile: cachedFileOpener(dshHome()) } : {},
-    ...profile?.edition === 'team' && bootstrap?.teamPort ? { coworkTeam: coworkTeamCapability(bootstrap.teamPort, bootstrap.teamCapability) } : {},
+    ...profile?.edition === 'team' && bootstrap?.teamPort ? { coworkTeam: coworkTeamCapability(bootstrap.teamPort, bootstrap.teamCapability, bootstrap.managedCowork) } : {},
     ...origin && process.platform === 'darwin' ? { openExternal: externalOpener(origin) } : {}
   })
   if (!bootstrap) return

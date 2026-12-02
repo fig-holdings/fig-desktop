@@ -22,7 +22,6 @@ async function snapshot(name) {
 try {
   app=await launchFig(state.env);app.process().stderr?.on('data',data=>console.error(String(data)));page=await workbenchPage(app)
   page.on('pageerror',e=>errors.push(e.message))
-  await page.getByRole('button',{name:/^(继续|Continue)$/}).click()
   const workspace=join(state.documents,'navigation-project');await mkdir(workspace,{recursive:true})
   const sessions=[];let workspaceId
   for(let i=0;i<11;i++) {

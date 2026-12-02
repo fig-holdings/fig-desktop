@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { installProcessDefault } from '../harness/desktop-skin/client-process.js'
+import { installProcessDefault } from '../harness/fig-skin/client-process.js'
 
 test('native standard process default applies once per host Profile, waits for registration, then preserves choices', async () => {
   let saved = false, available = false, changed, mode = 'detailed', calls = 0, disposed = false

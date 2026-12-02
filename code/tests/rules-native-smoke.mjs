@@ -14,7 +14,6 @@ await writeFile(join(state.dshHome, 'profiles/web/cordis.patch.yml'), JSON.strin
 const report = {status: 'fail', startedAt: new Date().toISOString()}; let app, page
 try {
   app = await launchFig(state.env); page = await workbenchPage(app)
-  await page.getByRole('button', {name: /^(继续|Continue)$/}).click()
   const rpc = (prefix, endpoint, payload = {}) => page.evaluate(async ({prefix, endpoint, payload}) => (await fetch(prefix + '/' + endpoint, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(payload)})).json(), {prefix, endpoint, payload}).then(r => {assert.ok(r.ok, JSON.stringify(r.error)); return r.value})
   const probe = (e, p) => rpc('/handoff-probe', e, p)
   const {id} = await probe('parent', {workspacePath: project, cwd: project, preset: 'workspace-write', title: 'Synthetic rules fixture'})

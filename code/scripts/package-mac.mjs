@@ -12,11 +12,15 @@ const code = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const root = resolve(code, '..')
 const { name, productName, version } = JSON.parse(await readFile(join(code, 'package.json'), 'utf8'))
 const verification = process.argv.includes('--verification')
-const bundleId = verification ? 'local.fig.desktop.verification' : 'local.fig.desktop.trial'
+const invite = process.argv.includes('--invite')
+const bundleId = invite ? 'holdings.fig.desktop' : verification ? 'local.fig.desktop.verification' : 'local.fig.desktop.trial'
 const bundleName = productName + (verification ? ' Verification.app' : '.app')
-const build = join(root, verification ? 'work/build-verification' : 'work/build')
+const build = join(root, invite ? 'work/build-invite' : verification ? 'work/build-verification' : 'work/build')
 const staging = process.argv.find(arg => arg.startsWith('--staging='))?.slice(10)
-if (staging && (!resolve(staging).startsWith(join(root, 'outputs/.staging/')) || verification)) throw new Error('Staging must be a trial directory under outputs/.staging')
+const stagingRoot = join(root, invite ? 'work/invite-packages' : 'outputs/.staging')
+if ((invite && (!staging || !['arm64', 'x64'].includes(process.arch))) || (staging && (verification || !resolve(staging).startsWith(stagingRoot + '/')))) {
+  throw new Error(`Invalid macOS package staging: expected a directory under ${stagingRoot}${invite ? ' on Apple Silicon or Intel' : ''}`)
+}
 const outputs = staging ? resolve(staging) : join(root, verification ? 'work/verification/package' : 'outputs')
 const destination = join(outputs, bundleName)
 await access(join(build, 'main/index.js'))
@@ -24,7 +28,10 @@ await access(join(build, 'preload/index.cjs'))
 await access(join(build, 'preload/dsh-locale.cjs'))
 await access(join(build, 'renderer/index.html'))
 const copyBundle = (source, target) => execFileSync('/usr/bin/ditto', ['--norsrc', '--noextattr', '--noacl', source, target], { stdio: 'inherit' })
-const setId = (target, id) => setPlist(join(target, 'Contents/Info.plist'), { CFBundleIdentifier: id })
+const setId = (target, id) => setPlist(join(target, 'Contents/Info.plist'), {
+  CFBundleIdentifier: id, ...(invite ? { LSMinimumSystemVersion: '15.0' } : {})
+})
+const entitlements = invite ? join(code, 'scripts/invite-entitlements.plist') : undefined
 
 // Stage the signing work outside the workspace to keep Finder metadata out of the signature.
 const scratch = await mkdtemp(join(tmpdir(), 'fig-package-'))
@@ -42,10 +49,10 @@ try {
   for (const helper of await helperApps(bundle, productName)) {
     const id = bundleId + '.helper.' + helper.suffix
     setId(helper.path, id)
-    adHocSign(helper.path, id)
+    adHocSign(helper.path, id, entitlements)
   }
   clearAttributes(bundle)
-  adHocSign(bundle, bundleId)
+  adHocSign(bundle, bundleId, entitlements)
   verifySignature(bundle)
 
   await mkdir(outputs, { recursive: true })

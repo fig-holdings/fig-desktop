@@ -3,8 +3,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { EditionController, type EditionHost } from '../app/main/edition-controller'
-import type { CoworkSession } from '../app/main/cowork-session'
+import { EditionController, confirmationMessage, confirmationTarget, expiryRecheck, loginWait, type EditionHost } from '../app/main/edition-controller'
+import { confirmedActions, type CoworkSession } from '../app/main/cowork-session'
 
 async function setup(t: test.TestContext, profileEdition?: 'team' | 'personal') {
   const userData = await mkdtemp(join(tmpdir(), 'fig-edition-'))
@@ -20,7 +20,7 @@ async function setup(t: test.TestContext, profileEdition?: 'team' | 'personal') 
   const host: EditionHost = {
     userData, personalHome: () => '/personal', profileEdition: () => profileEdition, quitting: () => false, blocked: () => false,
     attached: () => true, confirmChange: async () => true, ask: async () => 0, errorBox: () => {}, openExternal: async () => {},
-    trash: async () => {}, stop: async () => {}, launch: async home => { launched.push(home) }, changed: () => {}, pageChanged: () => {}
+    trash: async () => {}, stop: async () => {}, launch: async home => { launched.push(home) }, changed: () => {}, pageChanged: () => {}, log: () => {}
   }
   const edition = new EditionController(host, session, { issuer: 'https://cowork.example', origin: 'https://cowork.example', clientId: 'fig' })
   const identity = { member: 'm', name: 'Member', models: { organizationProviders: [], allowPersonal: true } }
@@ -64,4 +64,127 @@ test('Check Again during the startup lookup waits for it instead of a second loo
   await Promise.all([starting, check])
   assert.equal(f.lookups(), 1)
   assert.deepEqual(f.launched, [join(f.userData, 'cowork', 'profiles', 'device-profile')])
+})
+
+test('Contract v1 errors: not wired, a skewed clock and Cowork reasons each get their own screen, and no browser sign-in', async t => {
+  const { CoworkApiError, CoworkAuthorizationExpired } = await import('../app/main/cowork-session')
+  const userData = await mkdtemp(join(tmpdir(), 'fig-edition-'))
+  t.after(() => rm(userData, { recursive: true, force: true }))
+  await mkdir(join(userData, 'cowork'), { recursive: true })
+  let failure: Error = new CoworkApiError('not_wired')
+  let opened = 0
+  const session = { current: async () => { throw failure } } as unknown as CoworkSession
+  const host: EditionHost = {
+    userData, personalHome: () => '/personal', profileEdition: () => undefined, quitting: () => false, blocked: () => false,
+    attached: () => true, confirmChange: async () => true, ask: async () => 0, errorBox: () => {}, openExternal: async () => { opened++ },
+    trash: async () => {}, stop: async () => {}, launch: async () => {}, changed: () => {}, pageChanged: () => {}, log: () => {}
+  }
+  const edition = new EditionController(host, session, { issuer: 'https://cowork.example', origin: 'https://cowork.example', clientId: 'cowork-desktop' })
+  await edition.action('team')
+  assert.equal(edition.state().screen, 'not-wired')
+  failure = new CoworkAuthorizationExpired('clock_skew')
+  await edition.action('check')
+  assert.equal(edition.state().screen, 'clock')
+  await edition.action('team')
+  assert.equal(edition.state().screen, 'clock', 'signing in again does not fix the clock')
+  assert.equal(opened, 0, 'no browser sign-in for a skewed clock')
+  failure = new CoworkApiError('restricted_session', '请先在 Cowork 网页完成两步验证')
+  await edition.action('check')
+  assert.equal(edition.state().screen, 'unavailable')
+  assert.equal(edition.state().reason, '请先在 Cowork 网页完成两步验证')
+})
+
+test('every action Cowork signs with x-cowork-confirm has a dialog question (contract v1 and v1.1)', () => {
+  assert.equal(confirmedActions.size, 11)
+  for (const action of confirmedActions) assert.ok(confirmationMessage(action), action)
+  assert.equal(confirmationMessage('progress'), undefined)
+})
+
+test('a browser sign-in may take ten minutes, second factor included', () => {
+  assert.equal(loginWait, 600_000)
+})
+
+test('the confirmation target is display only: optional, cleaned and shortened, and only another type is refused', () => {
+  assert.equal(confirmationTarget(undefined), undefined)
+  assert.equal(confirmationTarget('  '), undefined)
+  assert.equal(confirmationTarget('测试任务·（甲）, 第 2 轮'), '测试任务·（甲）, 第 2 轮')
+  assert.equal(confirmationTarget('a\u0000b\u200bc\n d'), 'a b c d')
+  assert.equal((confirmationTarget('x'.repeat(200)) as string).length, 160)
+  assert.equal(confirmationTarget(42), false)
+})
+
+test('a periodic check believes an unexplained 401 only when it repeats; a revoked device stops at once', async t => {
+  const { CoworkAuthorizationExpired } = await import('../app/main/cowork-session')
+  for (const [code, stopsAt] of [['unauthenticated', 'never'], ['device_revoked', 'first']] as const) {
+    const userData = await mkdtemp(join(tmpdir(), 'fig-edition-'))
+    t.after(() => rm(userData, { recursive: true, force: true }))
+    await mkdir(join(userData, 'cowork'), { recursive: true })
+    await writeFile(join(userData, 'cowork', 'edition.json'), JSON.stringify({ edition: 'team' }))
+    const identity = { member: 'm', name: 'Member', models: { organizationProviders: [], allowPersonal: true } }
+    let calls = 0, stopped = 0
+    const lines: string[] = []
+    const session = { current: async () => {
+      calls++
+      if (calls === 2) throw new CoworkAuthorizationExpired(code)
+      return { identity, profile: 'p' }
+    }, reportPlugins: async () => {} } as unknown as CoworkSession
+    const host: EditionHost = {
+      userData, personalHome: () => '/personal', profileEdition: () => 'team', quitting: () => false, blocked: () => false,
+      attached: () => true, confirmChange: async () => true, ask: async () => 0, errorBox: () => {}, openExternal: async () => {},
+      trash: async () => {}, stop: async () => { stopped++ }, launch: async () => {}, changed: () => {}, pageChanged: () => {},
+      log: line => { lines.push(line) }
+    }
+    const edition = new EditionController(host, session, { issuer: 'https://cowork.example', origin: 'https://cowork.example', clientId: 'fig' })
+    await edition.start()
+    assert.equal(calls, 1)
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    edition.check(false)
+    while (calls < 2) await new Promise(resolve => setImmediate(resolve))
+    for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve))
+    if (stopsAt === 'first') {
+      assert.equal(stopped, 1, code)
+      assert.equal(edition.screen, 'expired')
+      assert.match(lines.join('\n'), /sign-in expired \(device_revoked\)/)
+    } else {
+      assert.equal(stopped, 0, 'not stopped before the second look')
+      assert.match(lines.join('\n'), /checking again/)
+      t.mock.timers.tick(expiryRecheck)
+      while (calls < 3) await new Promise(resolve => setImmediate(resolve))
+      for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve))
+      assert.equal(stopped, 0, 'the second look succeeded, so the team edition keeps running')
+      assert.equal(edition.screen, undefined)
+    }
+    t.mock.timers.reset()
+  }
+})
+
+test('a reason Cowork gave for an earlier failed sign-in is not shown on a later expired screen', async t => {
+  const { CoworkApiError, CoworkAuthorizationExpired } = await import('../app/main/cowork-session')
+  const userData = await mkdtemp(join(tmpdir(), 'fig-edition-'))
+  t.after(() => rm(userData, { recursive: true, force: true }))
+  await mkdir(join(userData, 'cowork'), { recursive: true })
+  await writeFile(join(userData, 'cowork', 'edition.json'), JSON.stringify({ edition: 'team' }))
+  const identity = { member: 'm', name: 'Member', models: { organizationProviders: [], allowPersonal: true } }
+  const answers: (() => unknown)[] = [
+    () => { throw new CoworkApiError('restricted_session', 'Finish two-step setup first') },
+    () => ({ identity, profile: 'p' }),
+    () => { throw new CoworkAuthorizationExpired('device_revoked') }
+  ]
+  const options: unknown[] = []
+  const session = { current: async (_grant: unknown, option: unknown) => { options.push(option); return answers.shift()!() },
+    reportPlugins: async () => {} } as unknown as CoworkSession
+  const host: EditionHost = {
+    userData, personalHome: () => '/personal', profileEdition: () => 'team', quitting: () => false, blocked: () => false,
+    attached: () => true, confirmChange: async () => true, ask: async () => 0, errorBox: () => {}, openExternal: async () => {},
+    trash: async () => {}, stop: async () => {}, launch: async () => {}, changed: () => {}, pageChanged: () => {}, log: () => {}
+  }
+  const edition = new EditionController(host, session, { issuer: 'https://cowork.example', origin: 'https://cowork.example', clientId: 'fig' })
+  await edition.start()
+  assert.equal(edition.state().reason, 'Finish two-step setup first')
+  await edition.action('check')
+  assert.equal(edition.state().screen, undefined)
+  edition.check(false)
+  while (edition.state().screen !== 'expired') await new Promise(resolve => setImmediate(resolve))
+  assert.equal(edition.state().reason, undefined)
+  assert.equal((options[2] as { tentative?: boolean }).tentative, true, 'the periodic check asks tentatively first')
 })

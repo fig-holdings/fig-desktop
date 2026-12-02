@@ -13,6 +13,8 @@ contextBridge.exposeInMainWorld('__DSH_LOCALE__', {
 // Native focus needs a separate read for WebContentsView. document.hasFocus() can stay true while
 // the workbench's macOS window is behind another window.
 contextBridge.exposeInMainWorld(windowForegroundGlobal, () => ipcRenderer.invoke('fig:dsh-foreground').catch(() => false))
+// Fig keeps the native Windows caption; the page only places the in-content sidebar row.
+if (process.platform === 'win32') contextBridge.exposeInMainWorld('__FIG_WINDOWS_WINDOW__', true)
 contextBridge.exposeInMainWorld('__FIG_EDITION__', {
   read: () => ipcRenderer.invoke('fig:edition-read'),
   action: (action: unknown) => ipcRenderer.invoke('fig:edition-action', action),

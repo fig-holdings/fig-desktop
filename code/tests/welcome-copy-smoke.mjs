@@ -10,7 +10,7 @@ let app,page,passed=false
 const checks=[],errors=[]
 async function snapshot(name){
  // Electron insertCSS is user-origin; include it explicitly for standalone browser previews.
- const shellCss=await readFile(new URL('../app/main/workbench.css',import.meta.url),'utf8')
+ const shellCss=await readFile(new URL('../app/main/window.css',import.meta.url),'utf8')
  await page.screenshot({path:join(evidence,name+'.png')})
  await writeFile(join(evidence,name+'.html'),await page.evaluate(shellCss=>{
   const clone=document.documentElement.cloneNode(true)
@@ -31,7 +31,6 @@ async function language(english){
 }
 try{
  app=await launchFig(state.env);page=await workbenchPage(app);page.on('pageerror',e=>errors.push(e.message))
- await page.getByRole('button',{name:/^(继续|Continue)$/}).click()
  await page.locator('[data-fig-welcome]').waitFor()
  const variant=await page.locator('[data-fig-welcome]').getAttribute('data-fig-welcome')
  const expected={zh:[['今天，从哪件事开始？','继续手头的项目，或开始一件新事。'],['有个想法？一起试试。','从一个问题、一份材料或一个项目开始。']],en:[['Where would you like to start today?','Pick up a project, or start something new.'],['Have an idea? Let’s try it out.','Start with a question, a document, or a project.']]}

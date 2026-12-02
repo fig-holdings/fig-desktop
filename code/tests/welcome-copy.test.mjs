@@ -7,7 +7,7 @@ function setup(random){
  let module,component,words,refs=[],cursor=0
  const context={__FIG_BRAND_ICON__:'light',__FIG_BRAND_ICON_DARK__:'dark',Math:{random},window:{__ModuleLoader__:{load(spec){module=spec.factory(()=>({createElement:(tag,props)=>({tag,props}),useLayoutEffect:()=>{},useRef:value=>refs[cursor++]??(refs[cursor-1]={current:value})}))}}}}
  vm.runInNewContext(source,context)
- const ctx={effect:fn=>fn(),locale:{register:(_id,dict)=>{words=dict},bind:()=>()=>''},slots:{inject:(_name,fn)=>fn(),register:(spec,fn)=>{if(spec.name==='conversation.hero.brand.mark')component=fn}},theme:{},on:()=>{}}
+ const ctx={effect:fn=>fn(),locale:{register:(_id,dict)=>{words=dict},bind:()=>()=>''},slots:{inject:(_name,fn)=>fn(),register:(spec,fn)=>{if(spec.name==='conversation.hero.brand.mark')component=fn}},theme:{},on:()=>{},inject:()=>{}}
  module.apply(ctx)
  return {words,render(){cursor=0;component({size:34,className:'',useTheme:()=> 'light'});return refs[1].current}}
 }

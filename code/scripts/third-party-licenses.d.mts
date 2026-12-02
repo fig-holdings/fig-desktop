@@ -1,4 +1,6 @@
-export function generateThirdPartyLicenses(options?: { code?: string; candidate?: string }): {
+export const licenseDirectory: string
+
+export function generateThirdPartyLicenses(options?: { code?: string; candidate?: string; windowsElectronDist?: string }): {
   files: Map<string, string | Uint8Array>
   figLocations: Set<string>
 }

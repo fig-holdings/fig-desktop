@@ -32,29 +32,31 @@ try {
   application = await launchFig(state.env, { appPath, args: ['--fig-smoke'], language: 'zh-CN' })
   const startup = await application.firstWindow()
   await startup.waitForFunction(() => Boolean(window.fig))
-  const viewerReady = application.waitForEvent('window', { predicate: page => page !== startup, timeout: 15_000 })
-  // Playwright drives the actual application menu callback. Supply the OS dialog's response
-  // to avoid driving the foreground user's macOS keyboard while this isolated instance runs.
-  const about = await application.evaluate(async ({ dialog, Menu }) => {
+  const aboutReady = application.waitForEvent('window', { predicate: page => page.url().startsWith('data:text/html'), timeout: 15_000 })
+  // Playwright drives the actual application menu callback; the About window is Fig's own page, so no OS dialog.
+  const label = await application.evaluate(({ Menu }) => {
     const item = Menu.getApplicationMenu().getMenuItemById('fig-about')
-    const original = dialog.showMessageBox
-    try {
-      const options = await new Promise(resolve => {
-        dialog.showMessageBox = async (...args) => {
-          resolve(args.at(-1))
-          return { response: 1, checkboxChecked: false }
-        }
-        item.click()
-      })
-      return { label: item.label, options }
-    } finally {
-      dialog.showMessageBox = original
-    }
+    item.click()
+    return item.label
   })
-  assert.match(about.label, /^(关于|About) Fig Desktop$/)
-  assert.ok(about.options.detail.includes(pkg.version))
-  assert.match(about.options.buttons[1], /第三方许可证|Third-Party Licenses/)
-
+  assert.match(label, /^(关于|About) Fig Desktop$/)
+  const aboutPage = await aboutReady
+  await aboutPage.getByRole('heading', { name: 'Fig Desktop' }).waitFor()
+  const aboutWindow = await application.evaluate(({ BrowserWindow }) => {
+    const window = BrowserWindow.getAllWindows().find(item => item.webContents.getURL().startsWith('data:text/html'))
+    return { title: window.getTitle(), resizable: window.isResizable() }
+  })
+  assert.match(aboutWindow.title, /^(关于|About) Fig Desktop$/)
+  assert.equal(aboutWindow.resizable, false)
+  const aboutText = await aboutPage.locator('main').innerText()
+  assert.match(aboutText, /Powered by Fig & DSH/)
+  assert.ok(new RegExp(`Fig ${pkg.version.replaceAll('.', '\\.')}, DSH \\d+\\.\\d+\\.\\d+`).test(aboutText), aboutText)
+  assert.match(aboutText, /(发布于|Released) \S/)
+  const licensesButton = aboutPage.getByRole('button', { name: /第三方许可证|Third-Party Licenses/ })
+  await aboutPage.getByRole('button', { name: /^(好|OK)$/ }).waitFor()
+  const dialogButton = await licensesButton.innerText()
+  const viewerReady = application.waitForEvent('window', { predicate: page => page.url().startsWith('file:'), timeout: 15_000 })
+  await licensesButton.click()
   const viewer = await viewerReady
   await viewer.getByRole('heading', { name: /Third-Party Licenses/ }).waitFor()
   assert.match(viewer.url(), /\/Contents\/Resources\/app\/main\/third-party-licenses\/index\.html$/)
@@ -63,8 +65,8 @@ try {
   await chromium.click()
   await viewer.waitForURL(/\/third-party-licenses\/texts\/[a-f0-9]+\.html$/)
   assert.match(await viewer.title(), /Credits/i)
-  Object.assign(report, { status: 'pass', about: about.label, dialogButton: about.options.buttons[1],
-    licenseWindow: true, chromiumCredits: true, nativeButtonResponse: 'injected' })
+  Object.assign(report, { status: 'pass', about: label, aboutWindow: aboutWindow.title, dialogButton,
+    licenseWindow: true, chromiumCredits: true })
 } finally {
   await application?.close()
   await cleanUp(profile, report.status === 'pass')

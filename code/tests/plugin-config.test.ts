@@ -17,7 +17,7 @@ test('plugin settings reach the packages as config rows, never as environment va
   // Every row names a package Fig loads, so none is a stray entry DSH would warn about.
   const ids = new Set(figPlugins.map(plugin => plugin.id))
   for (const row of rows) assert.ok(ids.has(row.id), row.id)
-  assert.deepEqual(config('fig-desktop-skin'), { startupDirectory: '/start', skillDirectory: '/skills' }, 'no previous data folder: none passed')
+  assert.deepEqual(config('fig-skin'), { startupDirectory: '/start', skillDirectory: '/skills' }, 'no previous data folder: none passed')
   assert.deepEqual(config('fig-rule-sources'), { startupDirectory: '/start' })
   assert.deepEqual(config('fig-instructions'), { startupDirectory: '/start' })
   assert.deepEqual(config('fig-skills'), { directory: '/skills' })

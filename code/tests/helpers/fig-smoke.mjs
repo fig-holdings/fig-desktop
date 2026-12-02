@@ -25,10 +25,9 @@ export function insertProbes(state, probes) {
     { insert: entries.map(([id, fixture]) => ({ id, name: fileURLToPath(new URL(`../fixtures/${fixture}.mjs`, import.meta.url)) })) }]))
 }
 
-/** The workbench page past the preview notice, with the composer ready. */
+/** The desktop workbench with the composer ready. */
 export async function openWorkbench(app, { timeout = 30_000 } = {}) {
   const page = await workbenchPage(app)
-  await page.getByRole('button', { name: /^(Continue|继续)$/ }).click({ timeout })
   await page.locator('[data-lexical-editor="true"]').first().waitFor({ timeout })
   return page
 }

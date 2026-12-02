@@ -74,8 +74,6 @@ export async function acceptProfileMigration({evidence, appPath, profile: suppli
     app = await (launch ? launch(profile) : launchPayload(profile, appPath))
     assert.equal(await realpath(await app.evaluate(({app})=>app.getPath('userData'))),profile)
     page = await app.workbench()
-    const proceed = page.getByRole('button',{name:/^(继续|Continue)$/})
-    await proceed.waitFor({state:'visible',timeout:1300}).then(()=>proceed.click(),()=>{})
     await page.locator('[data-slot="sidebar"]').waitFor()
     await app.evaluate(({app,dialog})=>{
       const quit = app.quit.bind(app)

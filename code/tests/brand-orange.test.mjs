@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {brandTokens,brandCss,installBrand,surfaceTokens,teamDarkTokens,teamCss} from '../harness/desktop-skin/client-brand.js'
+import {brandTokens,brandCss,installBrand,surfaceTokens,teamDarkTokens,teamCss} from '../harness/fig-skin/client-brand.js'
 test('VI v0.4 semantic orange overrides retain semantic success/error colors',()=>{
  assert.equal(brandTokens['--dsw-alias-brand-primary'].light,'#ff6a1a')
  assert.equal(brandTokens['--dsw-alias-brand-primary'].dark,'#ff6a1a')
@@ -45,7 +45,7 @@ test('the team layer replaces the same override source once the Profile reads te
   for(const edition of ['personal','team']){
    calls.length=0;root.clear()
    const dispose=installBrand(ctx,{ready:Promise.resolve({edition})});await new Promise(r=>setTimeout(r,0))
-   assert.equal(calls.length,edition==='team'?2:1);assert.ok(calls.every(([source])=>source==='@local/dsh-desktop-skin'))
+   assert.equal(calls.length,edition==='team'?2:1);assert.ok(calls.every(([source])=>source==='@local/dsh-fig-skin'))
    assert.equal(calls.at(-1)[1]['--dsw-alias-bg-base'].dark,edition==='team'?'#010101':'var(--dsw-static-neutral-bluish-950)')
    assert.equal(root.has('data-fig-team'),edition==='team');dispose();assert.equal(root.has('data-fig-team'),false)
   }

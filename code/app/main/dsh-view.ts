@@ -1,5 +1,5 @@
 import { BrowserWindow, Menu, WebContentsView, clipboard, shell, type ContextMenuParams, type MenuItemConstructorOptions, type WebContents } from 'electron'
-import workbenchCss from './workbench.css?raw'
+import windowCss from './window.css?raw'
 import { DirectoryNonce, directoryAction, type DirectoryKind } from './directory-settings'
 import { tr } from './language'
 import { bootStateScript, inactiveEntries } from './plugin-failure'
@@ -7,7 +7,7 @@ import { WorkbenchRecovery } from './workbench-recovery'
 import { directoryNonceGlobal, filePathAtGlobal, fullScreenAttribute, openSettingsEvent } from '../../harness/shared/page-contract'
 
 const workbenchWindowSize = { width: 1160, height: 790, minWidth: 760, minHeight: 540 }
-// macOS hides the title bar; workbench.css fits the DSH page around the traffic lights.
+// macOS hides the title bar; window.css fits the DSH page around the traffic lights.
 export const frameless = process.platform === 'darwin'
 
 interface DshViewHost {
@@ -120,7 +120,7 @@ export class DshView {
     this.current.setBounds({ x: 0, y: 0, width, height })
   }
 
-  // Settings live in DSH; the desktop-skin page plugin opens them at Fig's Workspace section.
+  // Settings live in DSH; the fig-skin page plugin opens them at Fig's Workspace section.
   openSettings(): void {
     if (!this.current || !this.attached) return
     this.current.webContents.focus()
@@ -142,9 +142,9 @@ export class DshView {
       void current.webContents.executeJavaScript(`window.${directoryNonceGlobal} = ${JSON.stringify(nonce.issue())}`).catch(() => { /* The page may be reloading. */ })
     }
     current.webContents.on('dom-ready', () => {
-      // workbench.css holds the window chrome and Fig's functional page styles. It is injected only on macOS
-      // because Fig ships for macOS only.
-      if (frameless) void current.webContents.insertCSS(workbenchCss).then(this.syncFullScreen, () => { /* The page may be reloading. */ })
+      // window.css holds the macOS window chrome only (hidden title bar, traffic lights); Fig's page look comes with
+      // fig-skin. The Windows window keeps its native caption and gets none.
+      if (frameless) void current.webContents.insertCSS(windowCss).then(this.syncFullScreen, () => { /* The page may be reloading. */ })
       issueNonce()
       // DSH may reload its own page (after a plugin change, say) while it is on screen; its boot card is followed
       // again. A first load or a crash recovery is followed once the page is attached.
@@ -297,7 +297,7 @@ export class DshView {
     }
   }
 
-  // Electron shows no context menu of its own. Changed-file cards add 复制路径; the desktop-skin page
+  // Electron shows no context menu of its own. Changed-file cards add 复制路径; the fig-skin page
   // plugin resolves the file under the pointer. File mentions and delivered cards use DSH's own menu.
   private async showContextMenu(contents: WebContents, params: ContextMenuParams): Promise<void> {
     const path: unknown = await contents.executeJavaScript(`globalThis.${filePathAtGlobal}?.(${params.x}, ${params.y})`).catch(() => undefined)

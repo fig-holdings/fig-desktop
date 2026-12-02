@@ -1,4 +1,4 @@
-// One MutationObserver on the DSH page's body for every Fig page plugin that watches the page (desktop-skin's local
+// One MutationObserver on the DSH page's body for every Fig page plugin that watches the page (fig-skin's local
 // adaptations, the brand's running label, project navigation's header). Each plugin bundles its own copy of this
 // module, so the observer itself is a page-wide singleton under a global symbol, with a version so a newer copy is
 // never served by an older one. It observes the union of what its watchers ask for and hands each watcher only the

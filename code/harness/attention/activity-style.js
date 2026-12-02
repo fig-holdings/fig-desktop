@@ -6,7 +6,7 @@ import {figOrange, figOrangeText as accentText} from '../shared/brand-colors.js'
 // ring and group headers are figUi's (ui-kit); this keeps only the panel's own layout and rows. The page column and
 // title follow DSH's own pages (schedule `pageContent`/`pageHeading`, plugin `pageTitle`): 960px content between
 // clamp(24px,4vw,48px) gutters (20px at 767px and below), a 20/500/28px title 28px below the frame (§4.4); the title and the page's block index stay on top as the page scrolls (§3). The page takes bg-base under figUi's cards, which take
-// layer-1 (desktop-skin/client-brand.js surfaceTokens, §4.3).
+// layer-1 (fig-skin/client-brand.js surfaceTokens, §4.3).
 export const activityStyle = `
 [data-fig-activity] .fa-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:20px}
 [data-fig-activity] .fa-page{max-width:960px;margin:0 auto;padding:calc(28px + var(--dsh-frame-top-clearance,0px)) clamp(24px,4vw,48px) 48px}

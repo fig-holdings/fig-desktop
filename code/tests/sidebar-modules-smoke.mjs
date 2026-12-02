@@ -9,7 +9,7 @@ const state = await isolatedProfile('sidebar-modules')
 let app, page, passed = false
 const checks = [], errors = []
 async function capture(name) {
-  const shell = await readFile(new URL('../app/main/workbench.css', import.meta.url), 'utf8')
+  const shell = await readFile(new URL('../app/main/window.css', import.meta.url), 'utf8')
   await page.screenshot({ path: `${evidence}/${name}.png` })
   await writeFile(`${evidence}/${name}.html`, await page.evaluate(shell => {
     const clone = document.documentElement.cloneNode(true)
@@ -26,7 +26,6 @@ try {
   app = await launchFig(state.env)
   page = await workbenchPage(app)
   page.on('pageerror', e => errors.push(e.message))
-  await page.getByRole('button', { name: /^(继续|Continue)$/ }).click()
   await page.locator('[data-lexical-editor="true"]').first().waitFor()
   const sidebar = page.locator('[data-slot="sidebar"]').first()
   // All currently pinned modules, including DSH and Fig contributions, not a hand-picked list.

@@ -29,6 +29,29 @@ export function inactiveEntries(message: string): string[] {
   return failedPlugins(message.split('\n').slice(1).map(line => line.split(':')[0]?.trim() ?? ''))
 }
 
+// The host process (DSH 0.2.2-rc.5 dsh-app-boot auditStartupEntries) writes the same warning to its stderr for host-side
+// entries, one `<id> (<module>): <error>` line each, maybe followed by stack lines: "dsh web: warning: 1 entry did not
+// activate\nfixture-cowork-rd (@fig-cowork/rd): import failed: …". Without it a business plugin whose host half throws
+// was reported ready (Fig Cowork NOTICE 2026-12-02, B13). Also DSH's text, not an interface: re-check on each upgrade.
+const hostWarning = /^.+: warning: (\d+) entr(?:y|ies) did not activate$/
+const hostEntry = /^[^\s()]+ \(([^()\s]+)\): /
+
+/** Reads DSH host output line by line; returns the modules a completed host warning names, else none. */
+export function hostInactiveScanner(): (line: string) => string[] {
+  let expected = 0, found: string[] = []
+  return line => {
+    const header = hostWarning.exec(line)
+    if (header) { expected = Number(header[1]); found = []; return [] }
+    if (!expected) return []
+    const entry = hostEntry.exec(line)
+    if (!entry) return []
+    found.push(entry[1]!)
+    if (found.length < expected) return []
+    expected = 0
+    return failedPlugins(found)
+  }
+}
+
 const packageName = /^(@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*(\/[\w.-]+)*$/i
 
 /** The failed entry names among the card's lines; the other lines are DSH's error text. */

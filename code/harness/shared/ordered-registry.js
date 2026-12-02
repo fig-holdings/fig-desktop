@@ -1,4 +1,4 @@
-// The registration table behind Fig's page extension points (task activity's `figActivity`, desktop-skin's
+// The registration table behind Fig's page extension points (task activity's `figActivity`, fig-skin's
 // `figWorkspacePicker`): other plugins add entries by key and get a handle to update or dispose them; readers list
 // them by `order` (lower first) and re-render through `subscribe`/`getSnapshot`.
 

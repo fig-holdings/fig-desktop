@@ -17,7 +17,7 @@ export interface PluginSettings {
   skillDirectory?: string
   /** How the shell-bridge starts this app in capture mode for the `preview` tool. */
   previewRenderer?: { executable: string, args: string[] }
-  /** This Profile (profile.ts): desktop-skin applies its shell look, shell-bridge lends its public facts. */
+  /** This Profile (profile.ts): fig-skin applies its shell look, shell-bridge lends its public facts. */
   profile?: ProfileState
   workbenchProvider?: WorkbenchProviderEntry
 }
@@ -29,12 +29,13 @@ const defined = (value: Record<string, unknown>) => Object.fromEntries(Object.en
 /** The Web profile's rows. */
 export function webConfigRows(settings: PluginSettings): Row[] {
   return [
-    { id: 'fig-desktop-skin', config: defined({ startupDirectory: settings.startupDirectory, previousDshHome: settings.previousDshHome, skillDirectory: settings.skillDirectory, profile: settings.profile }) },
+    { id: 'fig-skin', config: defined({ startupDirectory: settings.startupDirectory, previousDshHome: settings.previousDshHome, skillDirectory: settings.skillDirectory, profile: settings.profile }) },
     { id: 'fig-rule-sources', config: { startupDirectory: settings.startupDirectory } },
     { id: 'fig-instructions', config: { startupDirectory: settings.startupDirectory } },
     { id: 'fig-skills', config: defined({ directory: settings.skillDirectory }) },
     { id: 'fig-shell-bridge', config: defined({ renderer: settings.previewRenderer, profile: publicProfile(settings.profile), coworkOrigin: settings.profile?.coworkOrigin, teamModels: settings.profile?.teamModels }) },
-    { id: 'fig-development-workbench', config: defined({ githubSource: settings.profile?.edition === 'team' ? 'mixed' : 'local', workbenchProvider: settings.workbenchProvider }) },
+    { id: 'fig-development-workbench', config: defined({ githubSource: settings.profile?.edition === 'team' ? 'mixed' : 'local', workbenchProvider: settings.workbenchProvider,
+      nativeCoworkConfirmation: settings.profile?.managedCowork }) },
     ...settings.profile?.edition === 'team' ? [
       ...['deepseek-account', 'llm-deepseek-account', 'ui-settings-account', 'ui-account-notifications'].map(id => ({ id, disabled: true as const })),
       { id: 'web', config: { searchProvider: 'fig-follow-model' } },
@@ -42,7 +43,7 @@ export function webConfigRows(settings: PluginSettings): Row[] {
       ...settings.profile.teamModels?.defaultModel ? [{ id: 'agent-default-model', config: { ...settings.profile.teamModels.defaultModel } }] : []
     ] : [],
     // The Profile turns DSH's plugin browse/create rows off by switching off the package that adds them
-    // (dsh-client-ui-entry-customization, inserted by dsh-web-app); desktop-skin then fills the More menus itself.
+    // (dsh-client-ui-entry-customization, inserted by dsh-web-app); fig-skin then fills the More menus itself.
     ...settings.profile?.shell.pluginMenuActions === false ? [{ id: 'entry-customization', disabled: true as const }] : []
   ]
 }

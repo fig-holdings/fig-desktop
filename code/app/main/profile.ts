@@ -30,6 +30,8 @@ export interface ExternalPluginEntry {
   /** The group's business plugin this package belongs to; absent: the group's base layer. Named here
    * as well as in the package so a package that fails before its manifest is read stops only its own business plugin. */
   plugin?: string
+  /** Expectations from the authenticated Cowork manifest. Never read from profile.json. */
+  managed?: { name: string, version: string, sha256: string, keyId: string, size: number, failure?: 'key_untrusted' | 'package_missing' | 'signature_invalid' }
 }
 
 export interface TrustedKey {
@@ -37,6 +39,9 @@ export interface TrustedKey {
   id: string
   /** Ed25519 public key, base64 DER (SPKI). */
   publicKey: string
+  channel?: 'release' | 'test'
+  /** Cowork contract 08: a retired key no longer signs new packages; Fig keeps it only for packages it already verified. */
+  status?: 'active' | 'retired'
 }
 
 export interface ProfileDescriptor {
@@ -50,9 +55,12 @@ export interface ProfileDescriptor {
   /** The Cowork origin a team Profile belongs to: the only site `shellCapabilities.openExternal` opens. */
   coworkOrigin?: string
   teamModels?: TeamModels
-  /** The organization's unavailable business plugins (team only; Cowork's `/api/desktop/session` `plugins`, read by
+  /** The organization's unavailable business plugins (team only; Cowork's `/api/desktop/v1/session` `plugins`, read by
    * teamPluginPolicy). One listed is not loaded; one missing is on. */
   teamPlugins?: Record<string, TeamPluginOff>
+  managedCowork?: boolean
+  /** From the authenticated Cowork session, never from profile.json. */
+  allowMemberMarketPlugins?: boolean
   /** profile.json exists but is not valid JSON: it is left as written, and its plugins are not touched this launch. */
   unreadable?: boolean
 }
@@ -66,6 +74,17 @@ export interface DevOverrides {
 export const descriptorPath = (dshHome: string) => join(dshHome, 'fig', 'profile.json')
 
 export { groupName }
+
+/** Fig Cowork's plugin group and its base package (the group's base layer). */
+export const coworkGroup = 'fig-cowork'
+export const coworkBase = '@fig-cowork/base'
+/** An npm registry package name, scoped or not. */
+export const packageName = /^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/
+/** A signing key's id, and its Ed25519 public key as 44 base64 characters (32 bytes). */
+export const signingKeyId = /^[\w.-]{1,64}$/
+export const ed25519Key = /^[A-Za-z0-9+/]{59}=$/
+/** A package version as Cowork and npm write it. */
+export const versionText = /^[\w.+-]{1,128}$/
 
 const strings = (value: unknown): string[] | undefined =>
   Array.isArray(value) && value.every(item => typeof item === 'string') ? value : undefined
@@ -107,7 +126,7 @@ export function parseDescriptor(value: any, id: string): ProfileDescriptor {
     return source ? [{ source, required: item?.required === true, ...group ? { group } : {}, ...plugin ? { plugin } : {} }] : []
   }) : []
   const trustedKeys = Array.isArray(value?.trustedKeys) ? value.trustedKeys.filter((key: any) =>
-    typeof key?.id === 'string' && /^[\w.-]{1,64}$/.test(key.id) && typeof key?.publicKey === 'string') : []
+    typeof key?.id === 'string' && signingKeyId.test(key.id) && typeof key?.publicKey === 'string') : []
   return { schema: 1, id, edition, shell: readShell(value?.shell), plugins, trustedKeys,
     coworkOrigin: readOrigin(value?.coworkOrigin), ...(edition === 'team' ? { teamModels: teamModels(value?.teamModels), teamPlugins: teamPluginPolicy(value?.teamPlugins) } : {}) }
 }

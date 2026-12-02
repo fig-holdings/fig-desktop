@@ -11,7 +11,7 @@ const checks = [], errors = []
 async function probe(endpoint, payload) { return page.evaluate(async ({ endpoint, payload }) => { const r = await (await fetch('/handoff-probe/' + endpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) })).json(); if (r.error) throw new Error(JSON.stringify(r)); return r.value }, { endpoint, payload }) }
 async function capture(name) {
   await page.screenshot({ path: join(evidence, name + '.png') })
-  const shell = await readFile(new URL('../app/main/workbench.css', import.meta.url), 'utf8')
+  const shell = await readFile(new URL('../app/main/window.css', import.meta.url), 'utf8')
   await writeFile(join(evidence, name + '.html'), await page.evaluate(shell => {
     const clone = document.documentElement.cloneNode(true); clone.querySelectorAll('script,link,img').forEach(n => n.remove())
     const style = document.createElement('style'); style.textContent = [...document.styleSheets, ...document.adoptedStyleSheets].flatMap(s => { try { return [...s.cssRules].map(r => r.cssText) } catch { return [] } }).join('\n') + '\n' + shell; clone.querySelector('head').append(style); return '<!doctype html>' + clone.outerHTML
@@ -19,7 +19,6 @@ async function capture(name) {
 }
 try {
   app = await launchFig(state.env); page = await workbenchPage(app); page.on('pageerror', e => errors.push(e.message))
-  await page.getByRole('button', { name: /^(继续|Continue)$/ }).click()
   const advance = step => page.evaluate(async step => { const r = await (await fetch('/task-process-probe/advance', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(step) })).json(); if (r.error) throw new Error(JSON.stringify(r)); return r.value }, step)
   const item = await probe('parent', { workspacePath: state.documents, preset: 'workspace-write', title: 'Task display regression', route: { provider: 'synthetic-process', model: 'offline' } })
   await probe('followup', { id: item.id, text: 'Offline task display test' })

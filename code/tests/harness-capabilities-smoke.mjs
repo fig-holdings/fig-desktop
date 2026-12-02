@@ -44,7 +44,6 @@ const deniedPath = join(evidence, 'outside-denied-' + process.pid + '.txt')
 try {
   app = await launchFig(state.env)
   const page = await workbenchPage(app)
-  await page.getByRole('button', { name: /^(Continue|继续)$/ }).click({ timeout: 30_000 })
   await page.locator('[contenteditable="true"]').first().waitFor({ timeout: 30_000 })
   async function rpc(endpoint, payload = {}) {
     const result = await page.evaluate(async ({ endpoint, payload }) => (await fetch('/harness-probe/' + endpoint, {

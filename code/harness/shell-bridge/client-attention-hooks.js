@@ -3,7 +3,7 @@ import { attentionContextGlobal, attentionNavigateGlobal } from '../shared/page-
 
 // Fig's main process asks the page whether the open conversation is visible (to hold back a notification) and
 // opens the session a clicked notification names, through these two page globals.
-/** DSH 0.2.2-rc.1 local visibility adapter. DOM is used only to withhold suppression, never approve/read. */
+/** DSH 0.2.2-rc.5 local visibility adapter. DOM is used only to withhold suppression, never approve/read. */
 export function installAttentionHooks(ctx) {
   let latest
   const navigate = async target => {

@@ -11,8 +11,7 @@ let current, passed = false
 async function open(first) {
   const app = current = await launchFig(env)
   const page = await workbenchPage(app)
-  if (first) await page.getByRole('button', { name: /^(Continue|继续)$/ }).click({ timeout: 30000 })
-  else await page.getByRole('button', { name: /新建会话|新会话|New session/ }).first().click()
+  if (!first) await page.getByRole('button', { name: /新建会话|新会话|New session/ }).first().click()
   const editor = page.locator('[data-lexical-editor="true"][contenteditable="true"]').last()
   await editor.waitFor({ timeout: 30000 })
   await page.locator('[data-fig-input-history]').first().waitFor({ state: 'attached', timeout: 15000 })

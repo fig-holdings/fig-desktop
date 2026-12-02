@@ -28,7 +28,7 @@ export const figPlugins: readonly FigPlugin[] = [
   { name: 'provider-grok', id: 'fig-grok-provider', assets: [...page, ...bundled], entries: ['index'], bundle: true },
   { name: 'provider-chatgpt', id: 'fig-chatgpt-provider', assets: [...page, ...bundled], entries: ['index'], bundle: true },
   { name: 'web-search', id: 'fig-web-search', assets: [...page, ...bundled], entries: ['index'], bundle: true },
-  { name: 'desktop-skin', id: 'fig-desktop-skin', assets: page, entries: ['index'], bundle: false },
+  { name: 'fig-skin', id: 'fig-skin', assets: page, entries: ['index'], bundle: false },
   // The shell's channel: bootstrap.js is run by main around DSH, not loaded by it.
   { name: 'shell-bridge', id: 'fig-shell-bridge', assets: [...page, 'bootstrap.js', 'openai-catalog-bootstrap.js'], entries: ['index'], bundle: false },
   { name: 'side-chat', id: 'fig-side-chat', assets: [...page, ...bundled], entries: ['index'], bundle: true },

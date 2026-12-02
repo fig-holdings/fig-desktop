@@ -1,4 +1,5 @@
 import type { MessageBoxOptions } from 'electron'
+import { existsSync } from 'node:fs'
 import { readFile, rename } from 'node:fs/promises'
 import { join } from 'node:path'
 import { readJsonFile, writeRecord } from '../../harness/shared/atomic-json.ts'
@@ -6,9 +7,10 @@ import { errorText } from '../../harness/shared/log'
 import { validId } from '../../harness/shared/team-models.ts'
 import type { EditionState } from '../shared/protocol'
 import { coworkLogin, type CoworkConnection } from './cowork-login'
-import { CoworkAuthorizationExpired, type CoworkIdentity, type CoworkSession, type TeamRequestProof } from './cowork-session'
-import { tr } from './language'
-import { descriptorPath } from './profile'
+import { CoworkApiError, CoworkAuthorizationExpired, deviceGone, type CoworkIdentity, type CoworkSession, type TeamRequestProof } from './cowork-session'
+import { tr, uiLanguage } from './language'
+import { descriptorPath, type ProfileDescriptor } from './profile'
+import type { CoworkPluginStatus } from './cowork-plugin-status'
 
 /** What the edition switch needs from the app: the DSH service, the window and the user. */
 export interface EditionHost {
@@ -33,7 +35,42 @@ export interface EditionHost {
   changed(): void
   /** Tells the workbench page that the signed-in account changed. */
   pageChanged(): void
+  /** Cowork edition events on this Mac (cowork-events.ts): codes only, never tokens. */
+  log(line: string): void
 }
+
+/**
+ * What the dialog shows under the question: the plugin's display-only target (contract v1), cleaned. Optional: a missing
+ * or empty one shows the question alone (L4-3 round two: rd's recheck sent none, and Fig refused without asking). Only
+ * a target of another type is refused.
+ */
+export function confirmationTarget(target: unknown): string | undefined | false {
+  if (target === undefined) return undefined
+  if (typeof target !== 'string') return false
+  const clean = target.replace(/[\p{Cc}\p{Cf}]/gu, ' ').replace(/\s+/g, ' ').trim()
+  return clean ? (clean.length > 160 ? clean.slice(0, 159) + '…' : clean) : undefined
+}
+
+/** How long a periodic check waits before it believes an unexplained 401: Cowork briefly answers 401 while it restarts. */
+export const expiryRecheck = 15_000
+
+/** The dialog question for a Cowork action the person must confirm; undefined for any other action. */
+export function confirmationMessage(action: unknown): string | undefined {
+  return action === 'deliver' ? tr('提交协作交付？', 'Submit the Cowork delivery?') :
+    action === 'abandon' ? tr('放弃这项协作任务？', 'Abandon this Cowork task?') :
+    action === 'approve' ? tr('批准这项协作请求？', 'Approve this Cowork request?') :
+    action === 'review' ? tr('提交协作评审？', 'Submit the Cowork review?') :
+    action === 'publish' ? tr('发布这项协作任务？', 'Publish this Cowork task?') :
+    action === 'retier' ? tr('修改这项协作任务的档位？', 'Change the tier of this Cowork task?') :
+    action === 'split_activate' ? tr('让这个拆分方案生效？', 'Put this split plan into effect?') :
+    action === 'claim' ? tr('认领这项协作任务？', 'Claim this Cowork task?') :
+    action === 'merge' ? tr('合入这项改动？', 'Merge this change?') :
+    action === 'repo_bind' ? tr('修改这个项目的仓库绑定？', "Change this project's repository binding?") :
+    action === 'decide' ? tr('提交这项裁定？', 'Submit this ruling?') : undefined
+}
+
+/** How long a browser sign-in may take, second factor included. */
+export const loginWait = 600_000
 
 /**
  * Personal and team (Fig Cowork) editions. Every Cowork lookup — at startup, from an action, and the periodic check —
@@ -41,30 +78,75 @@ export interface EditionHost {
  */
 export class EditionController {
   screen: EditionState['screen']
+  private reason?: string
   selected = false
   private identity: CoworkIdentity | undefined
   private activeProfile: string | undefined
   private task: Promise<void> | undefined
   private checking = false
   private loginAbort: AbortController | undefined
+  private confirming = false
 
   constructor(private readonly host: EditionHost, private readonly session?: CoworkSession, private readonly config?: CoworkConnection) {}
 
   /** An edition task is running. */
   get busy(): boolean { return Boolean(this.task) }
 
-  async authorizeTeamRequest(profile: string, request: TeamRequestProof) {
-    const active = () => this.selected && this.activeProfile === profile && !this.screen && !this.host.quitting()
+  async authorizeTeamRequest(profile: string, request: TeamRequestProof, confirmed = false) {
+    const active = () => this.active(profile)
     if (!this.session || !active()) throw new CoworkAuthorizationExpired()
-    const authorization = await this.session.authorizeTeamRequest(profile, request)
+    const authorization = await this.session.authorizeTeamRequest(profile, request, confirmed)
     if (!active()) throw new CoworkAuthorizationExpired()
     return authorization
+  }
+
+  private active(profile: string) {
+    return this.selected && this.activeProfile === profile && !this.screen && !this.host.quitting()
+  }
+
+  async pluginProfile(home: string, descriptor: ProfileDescriptor): Promise<ProfileDescriptor> {
+    if (!this.selected) return descriptor
+    if (!this.session || !this.identity || !this.active(descriptor.id) || descriptor.edition !== 'team') throw new CoworkAuthorizationExpired()
+    const managed = await this.session.pluginsForStart(descriptor.id, home, this.identity)
+    // The isolated loopback fixture can still exercise the pre-manifest descriptor. A hosted account requires a grant.
+    if (!managed) {
+      if (this.config?.origin.startsWith('http://127.0.0.1:')) return { ...descriptor, allowMemberMarketPlugins: this.identity.allowMemberMarketPlugins }
+      throw new Error('COWORK_PLUGIN_GRANT_REQUIRED')
+    }
+    this.identity = managed.identity
+    return { ...descriptor, managedCowork: true, plugins: managed.entries, trustedKeys: managed.keys,
+      teamPlugins: managed.identity.plugins, teamModels: managed.identity.models, allowMemberMarketPlugins: managed.identity.allowMemberMarketPlugins }
+  }
+
+  async authorizeLocalJob(profile: string, plugin: string, action: string) {
+    if (!this.session || !this.active(profile)) throw new CoworkAuthorizationExpired()
+    const ticket = await this.session.authorizeLocalJob(profile, plugin, action)
+    if (!this.active(profile)) throw new CoworkAuthorizationExpired()
+    return ticket
+  }
+
+  async reportPlugins(profile: string, snapshot?: CoworkPluginStatus) {
+    if (this.active(profile)) await this.session?.reportPlugins(profile, snapshot)
+  }
+
+  async confirmTeamAction(profile: string, action: unknown, target: unknown, signal?: AbortSignal) {
+    const detail = confirmationTarget(target)
+    if (!this.active(profile) || this.confirming || signal?.aborted || detail === false) return false
+    const message = confirmationMessage(action)
+    if (!message) return false
+    this.confirming = true
+    try {
+      const result = await this.host.ask({ type: 'question', message, ...detail ? { detail } : {},
+        buttons: [tr('取消', 'Cancel'), tr('确认', 'Confirm')], cancelId: 0, defaultId: 0, signal })
+      return result === 1 && !signal?.aborted && this.active(profile)
+    } finally { this.confirming = false }
   }
 
   state(): EditionState {
     return {
       edition: this.selected ? 'team' : this.host.profileEdition() ?? 'personal',
-      available: Boolean(this.session), screen: this.screen,
+      available: Boolean(this.session), ...this.session ? { signedIn: existsSync(join(this.host.userData, 'cowork', 'session.json')) } : {},
+      screen: this.screen, ...this.screen && this.reason ? { reason: this.reason } : {},
       name: this.identity?.name, organization: this.identity?.organization?.name,
       adminConsoleUrl: this.identity?.organization?.adminConsoleUrl, allowPersonal: this.identity?.models.allowPersonal
     }
@@ -100,13 +182,17 @@ export class EditionController {
     const client = this.session, config = this.config
     if (!client || !config) return
     this.screen = 'signing-in'
+    this.reason = undefined
     this.host.changed()
     const abort = new AbortController()
+    // Long enough for a passkey that fails and a second factor (L4-3: the 120-second wait closed the loopback first).
+    const loginTimeout = AbortSignal.timeout(loginWait)
     this.loginAbort = abort
     try {
-      const { identity, profile } = await client.current().catch(async error => {
-        if (!login || !(error instanceof CoworkAuthorizationExpired)) throw error
-        const grant = await coworkLogin(config, url => this.host.openExternal(url), AbortSignal.any([abort.signal, AbortSignal.timeout(120_000)]))
+      const { identity, profile } = await client.current(undefined, { offline: !login }).catch(async error => {
+        // A clock off by more than Cowork allows is not fixed by signing in again.
+        if (!login || !(error instanceof CoworkAuthorizationExpired) || error.message === 'clock_skew') throw error
+        const grant = await coworkLogin(config, url => this.host.openExternal(url), AbortSignal.any([abort.signal, loginTimeout]), { language: uiLanguage() })
         return client.current(grant)
       })
       if (this.host.quitting() || abort.signal.aborted) return
@@ -132,7 +218,14 @@ export class EditionController {
       this.screen = undefined
       await this.host.launch(home)
     } catch (error) {
-      this.screen = error instanceof CoworkAuthorizationExpired || /^COWORK_AUTH|^COWORK_CANCELLED/.test(errorText(error)) ? 'expired' : 'unavailable'
+      // Cowork desktop contract v1 error handling: not wired is not a fault, a skewed clock
+      // asks for the time to be set, and Cowork's reason (a restricted session, two-step setup due) is shown as given.
+      this.host.log(`sign-in ${login ? 'with browser' : 'from stored session'} failed: ${errorText(error)}${error instanceof CoworkApiError ? ` (${error.code})` : ''}`)
+      this.reason = error instanceof CoworkApiError ? error.reason
+        : loginTimeout.aborted && !abort.signal.aborted ? tr('登录等待超过 10 分钟，已停止。请重新登录。', 'Sign-in waited more than 10 minutes and stopped. Sign in again.') : undefined
+      this.screen = error instanceof CoworkApiError && error.code === 'not_wired' ? 'not-wired'
+        : error instanceof CoworkAuthorizationExpired && error.message === 'clock_skew' ? 'clock'
+        : error instanceof CoworkAuthorizationExpired || /^COWORK_AUTH|^COWORK_CANCELLED/.test(errorText(error)) ? 'expired' : 'unavailable'
     } finally {
       if (this.loginAbort === abort) this.loginAbort = undefined
       this.host.changed()
@@ -195,7 +288,15 @@ export class EditionController {
     if (!this.selected || !client || this.screen || this.task || this.host.quitting() || !this.host.attached()) return
     void this.run(async () => {
       try {
-        const { identity, profile } = await client.current(undefined, { touch, registeredOnly: true })
+        const read = (tentative: boolean) => client.current(undefined, { touch, registeredOnly: true, tentative })
+        const { identity, profile } = await read(true).catch(async error => {
+          // A revoked device is final; any other 401 is checked once more, since Cowork answers 401 for a few seconds
+          // while it restarts (L4-3 round two, 02:28) and the stored sign-in was still good.
+          if (!(error instanceof CoworkAuthorizationExpired) || deviceGone.has(error.message)) throw error
+          this.host.log(`check: sign-in refused (${error.message || 'unauthenticated'}); checking again in ${expiryRecheck / 1000} s`)
+          await new Promise(resolve => setTimeout(resolve, expiryRecheck))
+          return read(false)
+        })
         if (profile && profile === this.activeProfile) {
           const before = this.identity
           // Business plugins load at start: a changed switch is kept for the next one. Until the
@@ -206,15 +307,19 @@ export class EditionController {
           if (before?.name !== identity.name || before?.organization?.name !== identity.organization?.name
             || before?.organization?.adminConsoleUrl !== identity.organization?.adminConsoleUrl
             || before?.models.allowPersonal !== identity.models.allowPersonal) this.host.pageChanged()
+          void this.reportPlugins(profile).catch(() => undefined)
           return
         }
         await this.host.stop()
         this.identity = identity
+        this.reason = undefined
         this.screen = profile ? 'expired' : 'waiting'
       } catch (error) {
         if (!(error instanceof CoworkAuthorizationExpired)) return // transport failures are retried on the next check
+        this.host.log(`check: sign-in expired (${error.message || 'unauthenticated'}); team edition stopped`)
         await this.host.stop()
         this.identity = undefined
+        this.reason = undefined
         this.screen = 'expired'
       }
       this.host.changed()

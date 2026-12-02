@@ -59,14 +59,18 @@ function Startup() {
       {cowork ? <div className="startup-content">
         <h1 id="startup-title">{cowork === 'waiting' ? t('等待邀请', 'Waiting for an invitation')
           : cowork === 'signing-in' ? t('正在连接 Cowork', 'Connecting to Cowork')
-          : cowork === 'expired' ? t('重新登录 Cowork', 'Sign in to Cowork again') : t('Cowork 暂不可用', 'Cowork is unavailable')}</h1>
+          : cowork === 'expired' ? t('重新登录 Cowork', 'Sign in to Cowork again')
+          : cowork === 'not-wired' ? t('Cowork 尚未开放', 'Not yet available in Cowork')
+          : cowork === 'clock' ? t('请校准本机时间', 'Set this Mac’s clock') : t('Cowork 暂不可用', 'Cowork is unavailable')}</h1>
         <p className="description">{cowork === 'waiting' ? t('请让组织管理员向你的账号发送邀请。接受邀请后，回到这里重新检查。', 'Ask your organization administrator to invite you. After accepting the invitation, check again here.')
           : cowork === 'signing-in' ? t('如果浏览器打开了登录页，请完成登录，然后回到 Fig。', 'If a sign-in page opens in your browser, finish signing in and return to Fig.')
-          : cowork === 'expired' ? t('请重新认证后继续使用协作版。', 'Sign in again to continue using the team edition.')
-          : t('检查网络连接后重新尝试。', 'Check your connection and try again.')}</p>
+          : cowork === 'expired' ? state.cowork?.reason ?? t('请重新认证后继续使用协作版。', 'Sign in again to continue using the team edition.')
+          : cowork === 'not-wired' ? t('Cowork 服务端还没有接通这项功能，这不是故障。稍后再检查。', 'Cowork has not switched this on yet. This is not a fault; check again later.')
+          : cowork === 'clock' ? t('本机时间与 Cowork 相差太大。请在「系统设置 › 通用 › 日期与时间」中自动设置时间，再重新检查。', 'This Mac’s time is too far from Cowork’s. Turn on automatic time in System Settings › General › Date & Time, then check again.')
+          : state.cowork?.reason ?? t('检查网络连接后重新尝试。', 'Check your connection and try again.')}</p>
         <div className="actions">
           {cowork === 'expired' && <button className="primary" onClick={() => void action(() => window.fig.editionAction('team'))}>{t('重新登录', 'Sign In Again')}</button>}
-          {(cowork === 'waiting' || cowork === 'unavailable') && <button className="primary" onClick={() => void action(() => window.fig.editionAction('check'))}>{t('重新检查', 'Check Again')}</button>}
+          {(cowork === 'waiting' || cowork === 'unavailable' || cowork === 'not-wired' || cowork === 'clock') && <button className="primary" onClick={() => void action(() => window.fig.editionAction('check'))}>{t('重新检查', 'Check Again')}</button>}
           <button onClick={() => void action(() => window.fig.editionAction('personal'))}>{t('回到个人版', 'Return to Personal')}</button>
         </div>
         {actionError && <p className="action-error" role="alert">{actionError}</p>}

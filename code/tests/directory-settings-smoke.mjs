@@ -44,8 +44,6 @@ async function openSettings() {
 }
 async function launch() {
   app = await launchFig(state.env); page = await workbenchPage(app)
-  const proceed = page.getByRole('button', {name: /^(继续|Continue)$/})
-  await proceed.waitFor({state: 'visible', timeout: 1500}).then(() => proceed.click(), () => {})
   await page.locator('[data-slot="sidebar"]').waitFor()
   await app.evaluate(({app, dialog}) => {
     globalThis.__originalDirectoryQuit = app.quit.bind(app)

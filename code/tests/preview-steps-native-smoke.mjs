@@ -57,7 +57,6 @@ async function launch(never = false) {
     {insert: [{id: 'handoff-probe', name: fileURLToPath(new URL('./fixtures/handoff-probe.mjs', import.meta.url))}, {id: 'preview-probe', name: fileURLToPath(new URL('./fixtures/preview-probe.mjs', import.meta.url))}]}
   ]))
   app = await launchFig(state.env); page = await workbenchPage(app)
-  await page.getByRole('button', {name: /^(继续|Continue)$/}).click()
   ;({id} = await probe('parent', {workspacePath: state.workspace, cwd: state.workspace, preset: 'workspace-write', title: 'Synthetic preview permissions'}))
   await probe('followup', {id, text: 'Initialize offline fixture.'})
   const row = page.getByText('Synthetic preview permissions', {exact: true}).first()

@@ -14,7 +14,6 @@ let app, passed = false
 try {
   app = await launchFig(env)
   const page = await workbenchPage(app)
-  await page.getByRole('button', { name: /^(Continue|继续)$/ }).click({ timeout: 30000 })
   await page.locator('[data-lexical-editor="true"]').first().waitFor({ timeout: 30000 })
   await app.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('fig-settings').click())
   await page.getByRole('button', { name: 'ChatGPT 账号', exact: true }).click({ timeout: 15000 })

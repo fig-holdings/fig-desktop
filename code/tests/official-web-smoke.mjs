@@ -9,11 +9,11 @@ import { figPlugins } from '../harness/plugins.ts'
 import { dshLauncher, testedDsh } from './helpers/dsh-launcher.mjs'
 
 // The distribution without Fig's shell: official `dsh web` with every
-// package except the ones only Fig Desktop loads (shell-bridge, desktop-skin, desktop-brand), opened in a plain browser.
+// package except the ones only Fig Desktop loads (shell-bridge, fig-skin, desktop-brand), opened in a plain browser.
 // It passes when the workbench opens, every package activates, each package's page route answers, and the features
 // that need the shell stay off: no task-alert settings (`alerts` false) and no desktop read route. Uses the local
 // Google Chrome with a temporary profile, a catalog-only DeepSeek key and a closed model address; no model calls.
-const shellOnly = new Set(['shell-bridge', 'desktop-skin', 'desktop-brand'])
+const shellOnly = new Set(['shell-bridge', 'fig-skin', 'desktop-brand'])
 const built = fileURLToPath(new URL('../../work/build/main/', import.meta.url))
 const evidence = process.argv.find(arg => arg.startsWith('--evidence='))?.slice(11)
   ?? fileURLToPath(new URL('../../work/verification/distribution-step2/official-web/', import.meta.url))

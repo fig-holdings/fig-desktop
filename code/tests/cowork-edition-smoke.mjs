@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { createHash, createPublicKey, verify } from 'node:crypto'
+import { createHash, createPublicKey, generateKeyPairSync, sign, verify } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
 import { mkdir, readFile, writeFile, readdir, realpath } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
@@ -7,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { isolatedDevEnvironment } from '../scripts/dev-isolation.mjs'
 import { cleanUp, closeFig, isolatedProfile, launchFig, until, workbenchPage } from '../scripts/isolated-fig.mjs'
 import { openWorkbench } from './helpers/fig-smoke.mjs'
+import { contractChecker } from './helpers/cowork-contract.mjs'
 
 // A real Fig desktop and loopback authorization/login service. Only synthetic grants and devices.
 const state = await isolatedProfile('cowork-edition', { base: isolatedDevEnvironment() })
@@ -14,19 +16,81 @@ let origin, opened, authorization, invited = false, revoked = false, device, reg
 const fixture = file => fileURLToPath(new URL(`./fixtures/${file}`, import.meta.url))
 const evidence = fileURLToPath(new URL('../../work/verification/cowork-account-menu/', import.meta.url))
 await mkdir(evidence, { recursive: true })
+// Cowork desktop contract v1 ids (prefix + ULID) and every exchange, checked against the contract when this Mac has it
+// (tests/helpers/cowork-contract.mjs; skipped in a checkout without Cowork's private repository).
+const memberId = 'mem_01HZY3K7Q9W2XJ5V8N4M6T0RBC', organizationId = 'org_01HZY3K7Q9W2XJ5V8N4M6T0RBD', deviceId = 'dev_01HZY3K7Q9W2XJ5V8N4M6T0RBE'
+const contract = await contractChecker()
+const exchanges = []
+let revocations = 0
+/** Every desktop exchange so far against Cowork's contract, when this Mac has it; only the managed runs follow it. */
+async function checkContract() {
+  if (!managed) return console.log('SKIP: the contract check runs with --managed-plugins or --market-policy')
+  if (!contract) return console.log('SKIP: Cowork desktop contract not on this Mac')
+  const problems = [...new Set(exchanges.flatMap(item => contract.check(item)))]
+  await writeFile(join(evidence, 'contract.json'), JSON.stringify({ contract: contract.file, exchanges: exchanges.length, problems }, null, 2))
+  assert.deepEqual(problems, [], 'Fig and the test service follow the Cowork desktop contract')
+  console.log(`PASS: ${exchanges.length} desktop exchanges follow the Cowork contract`)
+}
 const models = {
   // §4.9 (2026-11-24): each organization provider says whether the platform or the tenant supplies it.
   organizationProviders: [{ id: 'organization-proxy', source: 'platform' }], allowPersonal: false,
   defaultModel: { provider: 'organization-proxy', model: 'organization-demo' }
 }
+const marketPolicy = process.argv.includes('--market-policy')
+const managed = marketPolicy || process.argv.includes('--managed-plugins')
+const assets = new Map(), packages = [], reports = []
+let offline = false
+let allowMemberMarketPlugins
+const marketName = 'fig-member-market-fixture', marketSpec = join(state.profile, marketName)
+if (marketPolicy) {
+  await mkdir(marketSpec, { recursive: true })
+  await writeFile(join(marketSpec, 'package.json'), JSON.stringify({ name: marketName, version: '1.0.0', type: 'module', exports: './index.js',
+    dsh: { bundle: { patch: './bundle.patch.yml' } }, engines: { dsh: '^0.2.2-rc.1' } }))
+  await writeFile(join(marketSpec, 'bundle.patch.yml'), JSON.stringify([{ insert: [{ id: 'fixture-member-market', name: marketName }] }]))
+  await writeFile(join(marketSpec, 'index.js'), "export function apply(ctx) { ctx.provide('fixtureMemberMarket', true) }")
+}
+const keyPair = generateKeyPairSync('ed25519')
+const publicKey = keyPair.publicKey.export({ type: 'spki', format: 'der' }).toString('base64')
+if (managed) for (const kind of ['base', 'tasks', 'rd']) {
+  const staging = join(state.profile, 'archives', kind), root = join(staging, 'package')
+  await mkdir(root, { recursive: true })
+  const name = '@fig-cowork/' + kind, version = '0.2.0', layer = kind === 'base' ? 'base' : 'business'
+  await writeFile(join(root, 'package.json'), JSON.stringify({ name, version, type: 'module', exports: './index.js', engines: { dsh: '^0.2.2-rc.1' },
+    dsh: { bundle: { patch: './bundle.patch.yml' } }, figCowork: { group: 'fig-cowork', layer, ...layer === 'business' ? { plugin: kind } : {} } }))
+  await writeFile(join(root, 'bundle.patch.yml'), JSON.stringify([{ insert: [{ id: 'fixture-cowork-' + kind, name }] }]))
+  await writeFile(join(root, 'index.js'), 'export function apply(ctx) { ctx.provide(' + JSON.stringify('fixtureCowork-' + kind) + ', true) }')
+  const archive = execFileSync('tar', ['-czf', '-', '-C', staging, 'package'])
+  const sha256 = createHash('sha256').update(archive).digest('hex')
+  const url = '/api/desktop/v1/packages/' + sha256
+  const keyId = kind === 'rd' ? 'test-fixture' : 'release-fixture'
+  assets.set(url, archive)
+  assets.set(url + '.sig.json', JSON.stringify({ algorithm: 'ed25519', keyId, sha256, signature: sign(null, archive, keyPair.privateKey).toString('base64') }))
+  packages.push({ name, version, layer, url, sha256, size: archive.length, keyId, ...layer === 'business' ? { plugin: kind } : {} })
+}
 const server = createServer(async (req, res) => {
-  const json = (body, status = 200) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body))
+  if (offline) { req.socket.destroy(); return }
+  let body = ''
+  const record = (status, response) => exchanges.push({ method: req.method, path: req.url, status, headers: req.headers,
+    body: body && /json/.test(req.headers['content-type'] ?? '') ? JSON.parse(body) : undefined, response })
+  const json = (value, status = 200) => {
+    record(status, value)
+    res.writeHead(status, { 'content-type': status >= 400 ? 'application/problem+json' : 'application/json' }).end(JSON.stringify(value))
+  }
+  const problem = (status, code, extra = {}) => json({ type: '/problems/' + code, title: code, status, code, ...extra }, status)
   try {
-    let body = ''
     for await (const chunk of req) body += chunk
     if (req.url === '/.well-known/openid-configuration') return json({
-      issuer: origin, authorization_endpoint: origin + '/authorize', token_endpoint: origin + '/token'
+      issuer: origin, authorization_endpoint: origin + '/authorize', token_endpoint: origin + '/token', revocation_endpoint: origin + '/revoke'
     })
+    // Sign-out revokes the refresh token here (RFC 7009, contract D-13).
+    if (req.url === '/revoke') {
+      const form = new URLSearchParams(body)
+      assert.equal(form.get('token_type_hint'), 'refresh_token')
+      assert.equal(form.get('client_id'), 'fig-fixture')
+      assert.ok(form.get('token'))
+      revocations++
+      return res.writeHead(200).end()
+    }
     if (req.url === '/token') {
       assert.ok(authorization)
       const form = new URLSearchParams(body)
@@ -43,20 +107,53 @@ const server = createServer(async (req, res) => {
       assert.equal(req.headers['x-cowork-device'], device.id)
       assert.equal(verify(null, Buffer.from(proof), device.key, Buffer.from(req.headers['x-cowork-proof'], 'base64url')), true)
     }
-    if (req.url === '/api/team/fig-smoke?proof=1') {
+    if (req.url === '/team/v1/fig-smoke?proof=1') {
       assert.equal(req.headers.authorization, `Bearer ${pluginToken}`)
-      checkProof('/api/team/fig-smoke', '')
+      checkProof('/team/v1/fig-smoke', '')
       return json({ ok: true })
     }
+    if (req.url === '/team/v1/plugin-tickets') {
+      assert.equal(req.headers.authorization, 'Bearer ' + pluginToken)
+      checkProof(req.url, body)
+      const { plugin, action } = JSON.parse(body)
+      const value = { plugin, actions: [action], expiresAt: new Date(Date.now() + 3_600_000).toISOString() }
+      const segment = item => Buffer.from(JSON.stringify(item)).toString('base64url')
+      const signed = segment({ alg: 'EdDSA', kid: 'decision-fixture' }) + '.' + segment({ ...value, keyId: 'decision-fixture',
+        tenant: organizationId, member: memberId, device: device.id, profile: device.profile, recoveryEpoch: 1 })
+      return json({ ...value, keyId: 'decision-fixture', ticket: signed + '.' + sign(null, Buffer.from(signed), keyPair.privateKey).toString('base64url') }, 201)
+    }
     assert.equal(req.headers.authorization, 'Bearer fixture-access')
-    if (req.url === '/api/desktop/session') return json({ member: 'member-one', name: '唐溪',
-      organization: invited ? { id: 'test-org', name: '测试组织', adminConsolePath } : null, models })
-    if (req.url === '/api/desktop/devices') {
+    if (req.url === '/api/desktop/v1/session') return json({ member: memberId, name: '唐溪',
+      organization: invited ? { id: organizationId, name: '测试组织', ...adminConsolePath !== undefined ? { adminConsolePath } : {} } : null, models,
+      plugins: {}, marketPlugins: { allowed: allowMemberMarketPlugins === true }, version: 's1',
+      // The default run is Cowork before team plugins (no grant, no plugin group), outside the contract; the managed runs
+      // are the contract's Cowork and are checked against it.
+      ...managed ? { grantVersion: 1 } : {} })
+    if (managed && req.url === '/api/desktop/v1/plugin-group') {
+      checkProof(req.url, '')
+      return json({ group: 'fig-cowork', grantVersion: 1, version: 'g1',
+        downloadToken: { token: 'fixture-download', expiresAt: new Date(Date.now() + 300_000).toISOString() },
+        packages: packages.map(item => ({ ...item, url: origin + item.url })),
+        trustedKeys: [{ keyId: 'release-fixture', publicKey, channel: 'release' }, { keyId: 'test-fixture', publicKey, channel: 'test' }] })
+    }
+    if (managed && assets.has(req.url)) {
+      assert.ok(!req.url.startsWith(packages.find(item => item.name === '@fig-cowork/rd').url))
+      checkProof(req.url, '')
+      record(200)
+      return res.end(assets.get(req.url))
+    }
+    if (req.url === `/api/desktop/v1/devices/${deviceId}/status`) {
+      checkProof(req.url, body)
+      reports.push(JSON.parse(body))
+      record(204)
+      return res.writeHead(204).end()
+    }
+    if (req.url === '/api/desktop/v1/devices') {
       const request = JSON.parse(body)
       const key = createPublicKey({ key: Buffer.from(request.publicKey, 'base64url'), format: 'der', type: 'spki' })
       assert.equal(key.asymmetricKeyType, 'ed25519')
       registrations++
-      device = { id: 'device-one', profile: request.profile, key }
+      device = { id: deviceId, profile: request.profile, key }
       const home = join(state.profile, 'cowork', 'profiles', device.profile)
       await mkdir(join(home, 'profiles/web'), {recursive:true})
       await mkdir(join(home, 'fig'), {recursive:true})
@@ -68,17 +165,20 @@ const server = createServer(async (req, res) => {
         { insert: ['handoff-probe', 'workbench-outputs-probe', 'cowork-team-probe'].map(id => ({ id, name: fixture(`${id}.mjs`) })) }
       ]))
       pluginToken = 'fixture-plugin-initial'
-      return json({ id: device.id, pluginCredential: pluginToken, pluginCredentialExpiresAt: new Date(Date.now() + 20_000).toISOString() })
+      return json({ id: device.id, pluginCredential: pluginToken, pluginCredentialExpiresAt: new Date(Date.now() + 20_000).toISOString(),
+        ...managed ? { recoveryEpoch: 1, decisionKeys: [{ keyId: 'decision-fixture', publicKey }] } : {} }, 201)
     }
-    if (req.url === '/api/desktop/devices/device-one/plugin-credential') {
+    if (req.url === `/api/desktop/v1/devices/${deviceId}/plugin-credential`) {
       assert.equal(body, '{}')
       checkProof(req.url, body)
       pluginToken = 'fixture-plugin-renewed'
       pluginRenewals++
       return json({ pluginCredential: pluginToken, pluginCredentialExpiresAt: new Date(Date.now() + 3_600_000).toISOString() })
     }
-    if (req.url === '/api/desktop/devices/device-one') return revoked ? json({ error: { code: 'device_revoked', message: 'Fixture revoked' } }, 403)
-      : json({ id: device.id, profile: device.profile, status: 'active', registeredAt: new Date().toISOString(), lastSeenAt: new Date().toISOString() })
+    // A revoked device is forbidden to read (contract deviceGet 403).
+    if (req.url === `/api/desktop/v1/devices/${deviceId}`) return revoked ? problem(403, 'forbidden', { reason: 'Fixture revoked' })
+      : json({ id: device.id, memberId, memberName: '唐溪', profile: device.profile, status: 'active', registeredAt: new Date().toISOString(),
+        lastSeenAt: new Date().toISOString(), idleOver30Days: false, version: 'd1', actions: {} })
     json({}, 404)
   } catch (error) { console.error(error.message); json({}, 500) }
 })
@@ -88,13 +188,21 @@ await writeFile(join(state.profile, 'cowork-connection.json'), JSON.stringify({ 
 state.env.COWORK_TEST_KEY = 'isolated-catalog-only'
 
 let app, passed = false
-try {
+async function verifyDesktop() {
   app = await launchFig(state.env, { args: ['--use-mock-keychain'] })
   await app.evaluate(({ shell }) => {
     shell.openExternal = async target => { globalThis.coworkBrowser = target }
   })
   const startup = await app.firstWindow()
   let page = await openWorkbench(app)
+  const openPlugins = async () => {
+    await page.getByRole('button', { name: '插件', exact: true }).first().click()
+    await page.getByRole('tab', { name: '已安装', exact: true }).waitFor()
+  }
+  if (marketPolicy) {
+    await openPlugins()
+    await page.getByRole('button', { name: /添加插件/ }).first().waitFor()
+  }
   const clickAndLeave = async locator => {
     const previous = page
     await locator.click().catch(error => {
@@ -102,10 +210,12 @@ try {
     })
     await until(() => previous.isClosed(), { timeout: 25_000, message: 'The previous edition workbench did not close' })
   }
+  // The personal edition keeps DSH's account area; its menu has 登录协作版 (no Cowork sign-in stored) or 切换到协作版.
+  const personalAccount = () => page.locator('[data-slot="settings.launcher"] button[data-signed-out]')
   async function signIn() {
     const previousOrigin = new URL(page.url()).origin
-    await page.getByRole('button', { name: '切换版本', exact: true }).click()
-    await clickAndLeave(page.getByRole('menuitem', { name: '协作版', exact: true }))
+    await personalAccount().click()
+    await clickAndLeave(page.getByRole('menuitem', { name: '登录协作版', exact: true }))
     const previous = opened
     opened = await until(async () => {
       const target = await app.evaluate(() => globalThis.coworkBrowser)
@@ -133,7 +243,6 @@ try {
   invited = true
   await startup.getByRole('button', { name: '重新检查' }).click()
   page = await workbenchPage(app)
-  await page.getByRole('button', { name: /^(继续|Continue)$/ }).click()
   const account = page.getByRole('button', { name: 'Cowork 账号' })
   await account.waitFor()
   assert.match(await account.innerText(), /唐溪.*测试组织/s)
@@ -149,6 +258,88 @@ try {
   assert.equal(pluginRenewals, 1)
   assert.equal(await page.evaluate(() => ['__FIG_EDITION__', '__FIG_TEAM_FILES__'].some(key => /authorize|credential/i.test(Object.keys(window[key] ?? {}).join(',')))), false)
   console.log('PASS: private Host bridge, device proof, plugin credential renewal and signed team request')
+  if (marketPolicy) {
+    const market = (operation, values = {}) => post('cowork-team-probe', 'market', { operation, ...values })
+    const refused = { refused: 'COWORK_MARKET_PLUGINS_DISABLED' }
+    const webManifest = () => readFile(join(state.profile, 'cowork/profiles', device.profile, 'profiles/web/package.json'), 'utf8').then(JSON.parse)
+    const restart = async value => {
+      await closeFig(app)
+      app = undefined
+      allowMemberMarketPlugins = value
+      app = await launchFig(state.env, { args: ['--use-mock-keychain'] })
+      page = await workbenchPage(app)
+      await page.getByRole('button', { name: 'Cowork 账号' }).waitFor()
+    }
+    await openPlugins()
+    assert.equal(await page.getByRole('button', { name: /添加插件/ }).count(), 0)
+    await page.getByRole('tab', { name: '协作版插件' }).click()
+    await page.locator('[data-fig-market-policy]').waitFor()
+    assert.deepEqual(await market('install', { spec: marketSpec }), refused)
+    assert.deepEqual(await market('update', { name: marketName }), refused)
+    assert.equal(Object.hasOwn((await webManifest()).dependencies, marketName), false)
+
+    await restart(true)
+    await openPlugins()
+    await page.getByRole('button', { name: /添加插件/ }).first().waitFor()
+    const installed = await market('install', { spec: marketSpec })
+    assert.ok(Object.hasOwn((await webManifest()).dependencies, marketName), JSON.stringify(installed))
+    await until(async () => (await market('loaded')).loaded)
+
+    await restart(false)
+    const closed = await webManifest()
+    assert.ok(Object.hasOwn(closed.dependencies, marketName))
+    assert.ok(!closed.dsh.profile.bundles.includes(marketName))
+    assert.ok(closed.dsh.profile.bundles.includes('@fig-cowork/base'))
+    assert.deepEqual(await market('loaded'), { loaded: false })
+    assert.deepEqual(await market('enable', { name: marketName }), refused)
+    await until(() => reports.some(report => report.plugins.some(item => item.name === marketName && item.source === 'market' && item.status === 'off')))
+    await restart(true)
+    assert.ok((await webManifest()).dsh.profile.bundles.includes(marketName))
+    assert.deepEqual(await market('loaded'), { loaded: true })
+    assert.equal(registrations, 1)
+    console.log('PASS: personal add button, team missing policy defaults off, Host refuses install/update/enable, existing member bundle is paused and restored')
+    await checkContract()
+    return
+  }
+  if (managed) {
+    await until(() => reports.length)
+    assert.deepEqual(reports[0].plugins.filter(item => item.group === 'fig-cowork').map(({ name, status }) => [name, status]),
+      [['@fig-cowork/base', 'ready'], ['@fig-cowork/tasks', 'ready'], ['@fig-cowork/rd', 'failed']])
+    const web = JSON.parse(await readFile(join(state.profile, 'cowork/profiles', device.profile, 'profiles/web/package.json'), 'utf8'))
+    assert.deepEqual(web.dsh.profile.bundles.filter(name => name.startsWith('@fig-cowork/')).sort(), ['@fig-cowork/base', '@fig-cowork/tasks'])
+    assert.deepEqual(await post('cowork-team-probe', 'loadedPackages'), ['base', 'tasks'])
+    assert.ok((await post('cowork-team-probe', 'ticket')).expiresAt)
+    const realDialog = await app.evaluate(({ dialog }) => {
+      globalThis.restoreCoworkDialog = dialog.showMessageBox
+      dialog.showMessageBox = async (_parent, options) => {
+        globalThis.coworkConfirmDetail = options.detail
+        return { response: Number(globalThis.allowCoworkConfirm === true) }
+      }
+      return typeof globalThis.restoreCoworkDialog === 'function'
+    })
+    assert.ok(realDialog)
+    assert.equal(await post('cowork-team-probe', 'confirm'), false)
+    await app.evaluate(() => { globalThis.allowCoworkConfirm = true })
+    assert.equal(await post('cowork-team-probe', 'confirm'), true)
+    assert.equal(await app.evaluate(({ dialog }) => { dialog.showMessageBox = globalThis.restoreCoworkDialog; return globalThis.coworkConfirmDetail }), 'fixture-task-1')
+    console.log('PASS: managed package selection, test-key rejection, bound local-job ticket, native confirmation and status report')
+    await closeFig(app)
+    app = undefined
+    offline = true
+    app = await launchFig(state.env, { args: ['--use-mock-keychain'] })
+    page = await workbenchPage(app)
+    await page.getByRole('button', { name: 'Cowork 账号' }).waitFor()
+    assert.ok((await post('cowork-team-probe', 'ticket')).expiresAt)
+    assert.equal(registrations, 1)
+    offline = false
+    revoked = true
+    await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0].emit('focus') })
+    await (await app.firstWindow()).getByRole('heading', { name: '重新登录 Cowork' }).waitFor()
+    await assert.rejects(readFile(join(state.profile, 'cowork/plugin-grant.json')))
+    console.log('PASS: offline desktop restart uses a cached ticket, and known device revocation clears it')
+    await checkContract()
+    return
+  }
   page.setDefaultTimeout(8_000)
   const item = name => page.getByRole('menuitem', { name, exact: true })
   const gear = page.locator('[data-fig-sidebar-settings]')
@@ -181,8 +372,8 @@ try {
   const rootItems = page.locator('.fig-cowork-menu [role="menuitem"]:visible')
   await rootItems.first().waitFor()
   assert.deepEqual(await rootItems.evaluateAll(rows => rows.map(row => row.textContent.trim().replace(/\s+/g, ' '))),
-    ['设置⌥⌘,', '主题外观', '界面语言', '版本', '意见反馈', '退出 Cowork 账号'])
-  assert.equal(await page.locator('.fig-cowork-menu [aria-haspopup="menu"]').count(), 3)
+    ['设置⌥⌘,', '主题外观', '界面语言', '切换到个人版', '退出 Cowork 账号'])
+  assert.equal(await page.locator('.fig-cowork-menu [aria-haspopup="menu"]').count(), 2)
   assert.ok(await item('设置').getAttribute('aria-keyshortcuts'))
   assert.ok(await rootItems.evaluateAll(rows => rows.every(row => row.querySelector('svg'))))
   await item('设置').click()
@@ -190,10 +381,6 @@ try {
   await page.keyboard.press('Escape')
   await settings.waitFor({ state: 'hidden' })
 
-  await account.click()
-  await item('意见反馈').click()
-  await until(() => app.evaluate(() => typeof globalThis.coworkBrowser === 'string' && globalThis.coworkBrowser.startsWith('https:')),
-    { message: 'Feedback did not open its form in the browser' })
   const accountFocus = () => account.evaluate(element => element === document.activeElement)
   await account.click()
   await item('主题外观').focus()
@@ -220,10 +407,10 @@ try {
         await sidebarOpener.click()
       }
       await account.click()
-      await item('版本').click()
-      await item('协作版 · 测试组织').waitFor()
-      assert.equal(await item('个人版').locator('svg use[href="#dsw-icon-user-outline-medium"]').count(), 1)
-      assert.equal(await item('协作版 · 测试组织').locator('svg use[href="#dsw-icon-users-outline-medium"]').count(), 1)
+      await item('切换到个人版').waitFor()
+      assert.equal(await item('切换到个人版').locator('svg use[href="#dsw-icon-user-outline-medium"]').count(), 1)
+      await item('主题外观').click()
+      await item('深色').waitFor()
       const layout = await page.evaluate(() => ({ width: innerWidth, scheme: document.body.hasAttribute('data-ds-dark-theme') ? 'dark' : 'light',
         scrollWidth: document.documentElement.scrollWidth, menus: [...document.querySelectorAll('[role="menu"]:not([hidden])')]
           .filter(element => element.getClientRects().length).map(element => { const { left, right } = element.getBoundingClientRect(); return { left, right } }) }))
@@ -232,7 +419,7 @@ try {
       assert.ok(layout.scrollWidth <= width, JSON.stringify(layout))
       assert.ok(layout.menus.length && layout.menus.every(({ left, right }) => left >= 0 && right <= width), JSON.stringify(layout))
       boxes.push(layout)
-      await page.screenshot({ path: join(evidence, `${scheme}-${width}-version.png`) })
+      await page.screenshot({ path: join(evidence, `${scheme}-${width}-menu.png`) })
       await account.press('Escape').catch(() => {})
       if (await account.getAttribute('aria-expanded') === 'true') await account.click()
     }
@@ -266,7 +453,7 @@ try {
   await account.click()
   await item('租户管理工作台').click()
   await until(async () => (await app.evaluate(() => globalThis.coworkBrowser)) === `${origin}/admin`)
-  console.log('PASS: native account menu, gear, settings, keyboard, themes, language, feedback, administrator capability and narrow layout')
+  console.log('PASS: native account menu, gear, settings, keyboard, themes, language, switch row, administrator capability and narrow layout')
   // DSH's own picker: the organization group first as 「… 组织」 with its default badged 默认;
   // personal groups greyed with the reason while the tenant closes personal models; source icons on the trigger.
   const modelTrigger = page.locator('button[aria-haspopup="menu"][class*="_trigger"]').filter({ has: page.locator('[data-provider-id]') }).first()
@@ -361,11 +548,12 @@ try {
   assert.doesNotMatch(await readFile(join(teamHome, 'fig/profile.json'), 'utf8'), /fixture-access|fixture-refresh|fixture-plugin/)
 
   await account.click()
-  await item('版本').click()
-  await clickAndLeave(item('个人版'))
+  await clickAndLeave(item('切换到个人版'))
   page = await workbenchPage(app)
-  await page.getByRole('button', { name: '切换版本', exact: true }).click()
-  await clickAndLeave(item('协作版'))
+  await personalAccount().click()
+  assert.equal(await item('意见反馈').count(), 0, 'no feedback row in a build with Cowork')
+  await item('登录个人版').waitFor()
+  await clickAndLeave(item('切换到协作版'))
   page = await workbenchPage(app)
   await page.getByRole('button', { name: 'Cowork 账号' }).waitFor()
   assert.equal(registrations, 1, 'Switching editions does not sign out or enroll again')
@@ -373,8 +561,9 @@ try {
   await page.getByRole('button', { name: 'Cowork 账号' }).click()
   await clickAndLeave(page.getByRole('menuitem', { name: '退出 Cowork 账号', exact: true }))
   page = await workbenchPage(app)
-  await page.getByRole('button', { name: '切换版本', exact: true }).waitFor()
+  await personalAccount().waitFor()
   await assert.rejects(readFile(join(state.profile, 'cowork/session.json')))
+  assert.equal(revocations, 1, 'Sign-out revokes the refresh token at the issuer')
   await signIn()
   page = await workbenchPage(app)
   await page.getByRole('button', { name: 'Cowork 账号' }).waitFor()
@@ -388,12 +577,17 @@ try {
   assert.doesNotMatch(await readFile(join(state.profile, 'cowork/device.json'), 'utf8'), /fixture-plugin/)
   await startup.getByRole('button', { name: '回到个人版' }).click()
   page = await workbenchPage(app)
-  await page.getByRole('button', { name: '切换版本', exact: true }).waitFor()
+  await personalAccount().waitFor()
   assert.equal(await page.getByRole('button', { name: 'Cowork 账号' }).count(), 0)
   assert.equal(await readFile(join(teamHome, 'retained-data'), 'utf8'), 'synthetic')
 
-  passed = true
+  await checkContract()
   console.log('PASS: native PKCE, state validation, invitation gate, one DSH at a time, organization default, live model policy, sign-out and Profile reuse, revocation and personal return')
+}
+
+try {
+  await verifyDesktop()
+  passed = true
 } finally {
   if (app) await closeFig(app)
   server.closeAllConnections()

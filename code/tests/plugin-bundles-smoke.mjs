@@ -19,7 +19,6 @@ const report = { status: 'fail', checks: {} }
 async function open() {
   app = await launchFig(env)
   const page = await workbenchPage(app, 240_000)
-  await page.getByRole('button', { name: /^(Continue|继续)$/ }).click({ timeout: 20000 }).catch(() => {})
   await page.locator('[data-lexical-editor="true"]').first().waitFor({ timeout: 120_000 })
   return page
 }

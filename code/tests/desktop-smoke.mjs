@@ -35,7 +35,7 @@ try {
   await page.waitForFunction(() => Boolean(window.fig))
   await page.waitForFunction(() => Array.from(document.images).every(image => image.complete && image.naturalWidth > 0))
   if (!real) {
-    assert.deepEqual(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize()), [440, 340])
+    assert.deepEqual(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize()), [520, 480])
     assert.equal(await page.locator('.desktop-chrome, .app-icon, .diagnostics, footer').count(), 0)
     assert.equal(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight), true)
     await page.screenshot({ path: join(evidence, 'startup.png') })

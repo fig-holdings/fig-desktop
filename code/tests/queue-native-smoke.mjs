@@ -19,7 +19,6 @@ let app
 try {
   app = await launchFig(state.env)
   const page = await workbenchPage(app)
-  await page.getByRole('button', { name: /^(Continue|继续)$/ }).click({ timeout: 30_000 })
   const rpc = (endpoint, payload) => page.evaluate(async ({ endpoint, payload }) => {
     const result = await (await fetch('/handoff-probe/' + endpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) })).json()
     return result

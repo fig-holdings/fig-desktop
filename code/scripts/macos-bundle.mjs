@@ -20,8 +20,10 @@ export function clearAttributes(path) {
   run('/usr/bin/xattr', ['-cr', path])
 }
 
-export function adHocSign(path, identifier) {
-  run('/usr/bin/codesign', ['--force', '--sign', '-', ...(identifier ? ['--identifier', identifier] : []), path])
+/** @param {string} path @param {string} [identifier] @param {string} [entitlements] */
+export function adHocSign(path, identifier, entitlements) {
+  run('/usr/bin/codesign', ['--force', '--sign', '-', ...(identifier ? ['--identifier', identifier] : []),
+    ...(entitlements ? ['--options', 'runtime', '--entitlements', entitlements, '--timestamp=none'] : []), path])
 }
 
 export function verifySignature(path, strict = true) {

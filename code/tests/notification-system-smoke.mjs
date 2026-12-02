@@ -21,7 +21,6 @@ const wait = fn => until(fn, { message: 'OS native fixture timeout' })
 try {
   app = await launchBundle(bundle, state.env)
   page = await workbenchPage(app, 90000)
-  await page.getByRole('button', { name: /^(继续|Continue)$/ }).click()
   const rpc = async (prefix, endpoint, payload = {}) => {
     const r = await page.evaluate(async ({ prefix, endpoint, payload }) => (await fetch(prefix + '/' + endpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) })).json(), { prefix, endpoint, payload })
     assert.ok(r.ok, JSON.stringify(r.error))

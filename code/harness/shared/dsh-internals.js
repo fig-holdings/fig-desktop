@@ -1,4 +1,4 @@
-// What Fig's page plugins read from DSH 0.2.2-rc.1 beyond its public interface: page markup that is not a slot, and
+// What Fig's page plugins read from DSH 0.2.2-rc.5 beyond its public interface: page markup that is not a slot, and
 // other registrations' injected faces. Kept together so a DSH upgrade is checked in one place; each use is guarded by
 // the isolated smokes npm run dsh:verify runs. Bundled into each client that imports it.
 
@@ -46,7 +46,7 @@ export function slotFace(ctx, slot, match = () => true, { accept = face => face 
 }
 
 /**
- * DSH 0.2.2-rc.1 has no public call to open or close settings from outside its shell; the shell store rides on the
+ * DSH 0.2.2-rc.5 has no public call to open or close settings from outside its shell; the shell store rides on the
  * sidebar.settings registration. Its actions (openSection, close), or undefined.
  * @param {any} ctx
  */

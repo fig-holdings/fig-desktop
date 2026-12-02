@@ -17,7 +17,7 @@ export function usagePercent(value) {
 }
 
 // Both providers own their slot and data. Only this small renderer/layout is shared.
-// DSH 0.2.2-rc.1 has no separate usage row: locally reflow the footer when a ring is present.
+// DSH 0.2.2-rc.5 has no separate usage row: locally reflow the footer when a ring is present.
 const subscriptionUsageCss = `
 [data-slot="sidebar"] [class*="_footArea"]:has([data-fig-subscription-usage]){position:relative;display:grid!important;grid-template-columns:minmax(0,1fr);gap:4px 0}
 [data-slot="sidebar"] [class*="_footArea"]:has([data-fig-subscription-usage])>[class*="_footerActions"]{display:contents!important}

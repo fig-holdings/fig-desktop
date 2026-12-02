@@ -345,7 +345,7 @@ export function activityComponents(react, ctx, ui, extensions, profile, usage) {
   return {ActivityIcon, ActivityPanel}
 }
 
-/** DSH 0.2.2-rc.1 read-only DOM adapter. Uses the native node identity and real viewport hit test.
+/** DSH 0.2.2-rc.5 read-only DOM adapter. Uses the native node identity and real viewport hit test.
  * Never marks a card, click promise, process summary or hidden conversation as read. */
 function visibleNode(row, item, kind) {
   if (!document.hasFocus() || document.visibilityState !== 'visible') return false

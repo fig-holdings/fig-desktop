@@ -60,7 +60,6 @@ const launch = async () => {
   app = await launchFig(state.env)
   page = await workbenchPage(app)
   if (first) {
-    await page.getByRole('button', { name: /^(继续|Continue)$/ }).click()
     first = false
   }
   await panel()

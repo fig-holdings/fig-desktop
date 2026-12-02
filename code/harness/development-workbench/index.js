@@ -57,6 +57,11 @@ export function apply(ctx, config) {
   const send = (sessionId, text, /** @type {(() => boolean | Promise<boolean>) | undefined} */ allowed = undefined) => sendTo(ctx, sessionId, text, allowed)
   const binding = (sessionId, services, snapshot = extension.snapshot()) => githubFor(snapshot, sessionId, services)
   const freshPull = (sessionId, git, services, url, snapshot = extension.snapshot()) => pullContext(git, services, url, binding(sessionId, services, snapshot))
+  async function confirmCowork(action, target, snapshot) {
+    if (!config?.nativeCoworkConfirmation) return true
+    const team = ctx.get('shellCapabilities')?.coworkTeam
+    return !snapshot.signal.aborted && await team?.confirmAction?.({ action, target }).catch(() => false) === true && !snapshot.signal.aborted
+  }
   const autofix = autofixWatches({ ctx, running, withSession, pullContext: (git, services, url, sessionId) => freshPull(sessionId, git, services, url), send,
     externalInstruction: (agent, pull, kind, chinese) => extensionPrompt(extension.snapshot(), agent, 'fix', { url: pull.url, head: pull.head, kind }, chinese) })
   ctx.effect(() => extension.dispose)
@@ -323,6 +328,10 @@ export function apply(ctx, config) {
       if (context.pull.head !== payload.head) return { refused: 'changed' }
       if (context.pull.source === 'extension' && !context.pull.policy?.allowed.includes('submit-review')) return { refused: 'not-authorized' }
       if (context.pull.source === 'extension' && reviewResults.has(key)) return reviewResults.get(key)
+      if (context.pull.source === 'extension' && config?.nativeCoworkConfirmation) {
+        if (!await confirmCowork('review', context.pull.url, snapshot)) return { refused: 'not-authorized' }
+        if (!await mayUsePull(snapshot, sessionId, git, services, context.pull, 'submit-review')) return { refused: 'changed' }
+      }
       const result = await binding(sessionId, services, snapshot).submit(context.root,
         context.pull.source === 'extension' ? { ...payload, idempotencyKey: key } : payload, AbortSignal.any([snapshot.signal, AbortSignal.timeout(30_000)]))
       if (context.pull.source === 'extension' && result?.submitted) {
@@ -442,6 +451,21 @@ export function apply(ctx, config) {
       }
       if (!descriptor || descriptor.id !== intent.action.id || descriptor.version !== intent.action.version || descriptor.label !== intent.action.label) return { refused: 'changed' }
       if (intent.result) return intent.result
+      if (config?.nativeCoworkConfirmation) {
+        if (!await confirmCowork(intent.url ? 'approve' : 'deliver', intent.url ?? intent.repo, snapshot)) return { refused: 'not-authorized' }
+        const current = await branchState(git)
+        if (current.refused || current.root !== intent.root || snapshot.signal.aborted) return { refused: 'changed' }
+        let fresh
+        if (intent.url) {
+          const context = await freshPull(sessionId, git, services, intent.url, snapshot)
+          if (context.refused || context.pull.source !== 'extension' || context.pull.repo !== intent.repo || context.pull.head !== intent.head) return { refused: 'changed' }
+          fresh = context.pull.policy?.actions.find(action => action.id === descriptor.id)
+        } else {
+          if (current.branch !== intent.branch || current.head !== intent.head || await github.findRepo(current.remote) !== intent.repo) return { refused: 'changed' }
+          fresh = (await github.sessionPolicy(intent.repo, intent.branch, intent.head))?.deliver
+        }
+        if (!fresh || fresh.id !== descriptor.id || fresh.version !== descriptor.version || fresh.label !== descriptor.label) return { refused: 'changed' }
+      }
       const result = await extensionCall(snapshot, snapshot.extension, 'runAction', [{ sessionId, repo: intent.repo, branch: intent.branch, head: intent.head,
         url: intent.url, action: descriptor.id, version: descriptor.version, idempotencyKey: token }], { maxBytes: 4096, ms: 30_000 })
       if (result?.completed !== true) return unavailable()

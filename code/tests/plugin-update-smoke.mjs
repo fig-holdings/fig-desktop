@@ -49,7 +49,6 @@ async function openWorkbench(env, shot) {
     const page = await until(async () => {
       for (const item of app.context().pages()) {
         if (item === startup || item.isClosed() || !item.url().startsWith('http://127.0.0.1:')) continue
-        await item.getByRole('button', { name: /^(Continue|继续)$/ }).click({ timeout: 500 }).catch(() => {})
         if (await item.locator('[data-lexical-editor="true"]').count().catch(() => 0)) return item
       }
     }, { timeout: 300_000, interval: 500, message: 'The workbench did not open' })

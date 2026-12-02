@@ -20,13 +20,11 @@ async function waitForSavedAppearance(scheme) {
 try {
   app = await launchFig(env)
   const page = await workbenchPage(app)
-  await page.getByRole('button', { name: /^(Continue|继续)$/ }).click({ timeout: 60_000 })
   const sidebar = page.locator('[data-slot="sidebar"]')
   const login = sidebar.getByRole('button', { name: '登录', exact: true })
   const gear = sidebar.getByRole('button', { name: '设置', exact: true })
   await login.waitFor()
   await gear.waitFor()
-  await page.locator('[aria-label="预览版说明"]').waitFor({ state: 'hidden' })
   const loginBox = await login.boundingBox()
   const gearBox = await gear.boundingBox()
   assert.ok(Math.abs(loginBox.x + loginBox.width - gearBox.x) < 1

@@ -2,13 +2,13 @@ import assert from 'node:assert/strict'
 import { chmod, mkdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
-import { panelPins, profileState } from '../harness/desktop-skin/index.js'
+import { panelPins, profileState } from '../harness/fig-skin/index.js'
 import { cachedFileOpener, externalOpener } from '../harness/shell-bridge/index.js'
-import { installTeamFileActions, teamFileActions } from '../harness/desktop-skin/client-team-files.js'
+import { installTeamFileActions, teamFileActions } from '../harness/fig-skin/client-team-files.js'
 import { activityExtensions, extensionBoundary } from '../harness/attention/client-extensions.js'
 import * as React from 'react'
-import { workspacePickerSections } from '../harness/desktop-skin/client-workspace-picker.js'
-import { applyPins, lockRequired } from '../harness/desktop-skin/client-profile.js'
+import { workspacePickerSections } from '../harness/fig-skin/client-workspace-picker.js'
+import { applyPins, lockRequired } from '../harness/fig-skin/client-profile.js'
 import { heatShades, icons, projectColors, projectIcons, tokens, tones, version } from '../harness/ui-kit/components.js'
 import { colors as navigationColors, icons as navigationIcons } from '../harness/project-navigation/model.js'
 import { figPlugins } from '../harness/plugins.ts'
@@ -68,7 +68,10 @@ test('without a Profile from main the page sees a personal one with the default 
   assert.equal(state.edition, 'personal')
   assert.deepEqual(state.shell, { pluginMenuActions: false, pinnedPanels: undefined, activity: { views: true, figures: true, usage: true, filter: true, sessionGroups: true } })
   const given = { id: 'p', edition: 'team', dshGeneration: 2, shell: { pluginMenuActions: false }, plugins: [] }
-  assert.equal(profileState(given), given)
+  assert.deepEqual(profileState(given), given, 'a full Profile from main is kept as it is')
+  // The cloud launch layer gives only who and where; the look, plugins and generation take the defaults.
+  const cloud = profileState({ id: 'cloud', edition: 'personal', host: 'cloud' })
+  assert.deepEqual(cloud, { id: 'cloud', edition: 'personal', host: 'cloud', dshGeneration: 0, plugins: [], shell: profileState(undefined).shell })
 })
 
 test('the user\'s sidebar pins are kept per Profile and validated', async t => {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
-import { bundlesFor, describeFailure, failedPlugins, inactiveEntries } from '../app/main/plugin-failure'
+import { bundlesFor, describeFailure, failedPlugins, inactiveEntries, hostInactiveScanner } from '../app/main/plugin-failure'
 import { deselectBundles, selectBundles } from '../app/main/web-profile'
 import { tempDir } from './helpers/temp-dir.mjs'
 
@@ -46,4 +46,18 @@ test('a DSH 0.2.2-rc.2+ boot warning names the entries that did not activate', (
     ['@local/dsh-side-chat', '@local/dsh-side-chat/client'])
   assert.deepEqual(inactiveEntries('Uncaught Error: fig-broken-probe: deliberate page failure'), [])
   assert.deepEqual(inactiveEntries('web boot: ready'), [])
+})
+
+test('the DSH host warning on stderr names the modules of its inactive entries, stack lines between them ignored', () => {
+  const scan = hostInactiveScanner()
+  const feed = (text: string) => text.split('\n').flatMap(scan)
+  assert.deepEqual(feed('dsh web: listening\nfixture-cowork-rd (@fig-cowork/rd): import failed: Error: x'), [], 'no warning header, nothing')
+  assert.deepEqual(feed([
+    'dsh web: warning: 2 entries did not activate',
+    'fixture-cowork-rd (@fig-cowork/rd): import failed: Error: fixture: rd is broken',
+    '    at file:///x/index.js:1:7',
+    'cowork-tasks-host (@fig-cowork/tasks/host): apply: TypeError: nope',
+  ].join('\n')), ['@fig-cowork/rd', '@fig-cowork/tasks/host'])
+  assert.deepEqual(feed('fixture-cowork-rd (@fig-cowork/rd): import failed'), [], 'a completed warning is not read twice')
+  assert.deepEqual(feed('dsh web: warning: 1 entry did not activate\nx (@local/dsh-attention): pending (waiting for service: attention)'), ['@local/dsh-attention'])
 })

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { projectTeamGroups } from '../harness/desktop-skin/client-team-models.js'
-import { teamUnits, unitState } from '../harness/desktop-skin/client-team-plugins.js'
+import { cloudDirect, projectTeamGroups } from '../harness/fig-skin/client-team-models.js'
+import { teamUnits, unitState } from '../harness/fig-skin/client-team-plugins.js'
 import { parseDescriptor } from '../app/main/profile.ts'
 
 // The team model picker, and a team plugin group's two layers with the Team plugins tab.
@@ -43,7 +43,7 @@ test('a team descriptor keeps the organization\'s business plugin switches and e
 })
 
 test('a reason in both languages shows the page language\'s half', async () => {
-  const { localReason } = await import('../harness/desktop-skin/client-team-plugins.js')
+  const { localReason } = await import('../harness/fig-skin/client-team-plugins.js')
   assert.equal(localReason('业务插件 tasks 已停用 / Business plugin tasks is off', true), '业务插件 tasks 已停用')
   assert.equal(localReason('业务插件 tasks 已停用 / Business plugin tasks is off', false), 'Business plugin tasks is off')
   assert.equal(localReason('failed to load', true), 'failed to load')
@@ -72,4 +72,18 @@ test('a platform model with a namesake among the tenant\'s own APIs is badged �
     { id: 'tenant-key', name: 'Anthropic', models: [{ id: 'opus', name: 'Opus' }] }], settings, name => `${name} 组织`, { default: '默认', quota: '计入额度' })
   assert.deepEqual(projected[0].models.map(model => model.badge?.text ?? null), ['默认 · 计入额度', null])
   assert.deepEqual(projected[1].models.map(model => model.badge?.text ?? null), [null], 'The tenant\'s own API is not noted')
+})
+
+test('cloud workbench: once cloudProviders is given, only it and the organization providers can be chosen; otherwise nothing is blocked', async () => {
+  const { teamModels } = await import('../harness/shared/team-models.ts')
+  const settings = teamModels({ organizationProviders: [{ id: 'cowork', source: 'platform' }], cloudProviders: ['cowork-personal', 'bad id', 'cowork-personal'] })
+  assert.deepEqual(settings.cloudProviders, ['cowork-personal'])
+  assert.deepEqual(teamModels(settings), settings, 'parsing twice keeps the shape')
+  assert.equal(cloudDirect('cowork', settings), false)
+  assert.equal(cloudDirect('cowork-personal', settings), false)
+  assert.equal(cloudDirect('my-openai', settings), true, 'a member-added provider is direct')
+  assert.equal(cloudDirect('my-openai', teamModels({ organizationProviders: ['cowork'] })), false, 'without cloudProviders the cloud does not block')
+  assert.equal(cloudDirect('cowork-mine', teamModels({ organizationProviders: [], cloudProviders: ['cowork', 'cowork-mine'] })), false, 'an empty organization list is fine')
+  assert.equal(cloudDirect('my-openai', undefined), false)
+  assert.equal('cloudProviders' in teamModels({ organizationProviders: ['cowork'] }), false)
 })

@@ -12,7 +12,7 @@ const code = fileURLToPath(new URL('..', import.meta.url))
 const root = process.argv[2]
 if (!root) throw new Error('Usage: node tests/run-acceptance.mjs <new evidence root>')
 mkdirSync(root)
-const excluded = new Set(['cloud', 'task-loop-real', 'harness-real', 'side-chat-real', 'handoff-ui', 'change-attribution', 'copy',
+const excluded = new Set(['cloud', 'cloud-parity', 'task-loop-real', 'harness-real', 'side-chat-real', 'handoff-ui', 'change-attribution', 'copy',
   'chatgpt-limits', 'chatgpt-subscription', 'grok-subscription', 'grok-reasoning', 'grok-large-file', 'grok-isolation',
   'refresh-handoff-native', 'owned-agent-native', 'instructions-native', 'preview-schema-native', 'profile-migration',
   'attention-finder', 'delegate-package', 'notification-system'])
@@ -25,10 +25,11 @@ for (const name of names) {
   const started = Date.now(), at = new Date().toISOString()
   let tail = ''
   const status = await new Promise(resolve => {
-    const child = spawn(process.execPath, args, { cwd: code, env: process.env })
+    // Its own process group, so a timeout also ends the Electron and DSH processes the smoke started.
+    const child = spawn(process.execPath, args, { cwd: code, env: process.env, detached: true })
     const keep = (/** @type {Buffer} */ chunk) => { tail = (tail + chunk).slice(-3000) }
     child.stdout.on('data', keep); child.stderr.on('data', keep)
-    const timer = setTimeout(() => child.kill('SIGTERM'), 900_000)
+    const timer = setTimeout(() => { try { process.kill(-child.pid, 'SIGTERM') } catch { child.kill('SIGTERM') } }, 900_000)
     child.on('close', code => { clearTimeout(timer); resolve(code) })
   })
   const lines = tail.trim().split('\n')

@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFile } from 'node:fs/promises'
 import { bundlePlugins } from '../harness/plugins.ts'
-import { customPluginNames, customPluginsTab } from '../harness/desktop-skin/client-custom-plugins.js'
-import { customPluginMeta } from '../harness/desktop-skin/custom-plugin-meta.js'
+import { customPluginNames, customPluginsTab } from '../harness/fig-skin/client-custom-plugins.js'
+import { customPluginMeta } from '../harness/fig-skin/custom-plugin-meta.js'
 
 test('custom plugin membership and offline display metadata match every shipped bundle exactly', async () => {
   const names = []

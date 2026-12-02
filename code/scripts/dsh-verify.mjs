@@ -87,8 +87,8 @@ if (build.passed) {
   await mkdir(evidence, { recursive: true })
   for (const test of [...quick, ...isolated, ...(withReal ? real : [])]) {
     console.log(`\n== ${test}`)
-    // The license build reads a preloaded npm tree, but the runtime may still prime its own npx cache on first launch;
-    // a timeout of the first test gets one more try.
+    // The first launch of a candidate may still install its locked runtime (npm ci); a timeout of the first test gets
+    // one more try.
     let result = await step('node', [...(['package-standalone-smoke', 'official-web-smoke'].includes(test) ? ['--import', 'tsx'] : []), `tests/${test}.mjs`, ...(real.includes(test) ? ['--real'] : []),
       ...(withEvidence.has(test) ? [`--evidence=${join(evidence, test)}`] : [])])
     if (!result.passed && test === quick[0]) result = await step('node', [`tests/${test}.mjs`])

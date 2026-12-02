@@ -19,7 +19,6 @@ let app, passed = false
 try {
   app = await launchFig(env)
   const page = await workbenchPage(app)
-  await page.getByRole('button', { name: /^(Continue|继续)$/ }).click({ timeout: 20000 }).catch(() => {})
   await page.locator('[data-lexical-editor="true"]').first().waitFor({ timeout: 60000 })
   await page.getByRole('button', { name: '插件', exact: true }).first().click()
   await page.getByRole('button', { name: /添加插件/ }).first().click()

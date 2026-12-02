@@ -42,7 +42,6 @@ try {
     overall.pluginFailure = (await startup.locator('.plugin-list').innerText().catch(() => '')).replace(/\n/g, ', ')
     await startup.screenshot({ path: join(evidence, 'plugin-failure.png') })
   } else {
-    await page.getByRole('button', { name: /^(Continue|继续)$/ }).click({ timeout: 20000 }).catch(() => {})
     const editor = page.locator('[data-lexical-editor="true"]').first()
     overall.workbench = await editor.waitFor({ timeout: 120_000 }).then(() => true, () => false)
     await page.screenshot({ path: join(evidence, 'workbench.png') })
