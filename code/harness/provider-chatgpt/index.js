@@ -79,7 +79,9 @@ export const accountRoute = pageRoute({
   // Only Fig's own messages pass through; upstream text may contain credentials.
   failure: error => ({
     code: 'CHATGPT_ACCOUNT',
-    message: error instanceof PublicError ? error.message : uiText('ChatGPT 账号操作失败。', 'The ChatGPT account action failed.')
+    // A signed-out model list says to sign in (QA19), as the model picker does.
+    message: error instanceof PublicError ? error.message : error?.code === loginRequired ? loginMessage()
+      : uiText('ChatGPT 账号操作失败。', 'The ChatGPT account action failed.')
   })
 })
 

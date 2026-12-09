@@ -35,8 +35,12 @@ test('Cowork enrolls only members, signs renewal with the enrolled device, and k
     const body = options?.body && JSON.parse(String(options.body))
     assert.equal(url.origin, 'https://team.example')
     assert.equal(options?.redirect, 'error')
-    if (url.pathname === '/api/desktop/v1/session') return Response.json({member:'one', name:'Test Member',
-      organization: invited ? {id:'tenant', name:'Team', adminConsolePath} : null, models: {organizationProviders: ['org', 'fig-chatgpt']} })
+    if (url.pathname === '/api/desktop/v1/session') {
+      // Contract §8 point 1: Fig declares its organization model forwarder, so Cowork lists the organization routes.
+      assert.equal(url.searchParams.get('capabilities'), 'org-model-forwarder')
+      return Response.json({member:'one', name:'Test Member',
+        organization: invited ? {id:'tenant', name:'Team', adminConsolePath} : null, models: {organizationProviders: ['org', 'fig-chatgpt']} })
+    }
     if (url.pathname === '/api/desktop/v1/devices') {
       enrolled++
       publicKey = body.publicKey
@@ -95,6 +99,23 @@ test('Cowork enrolls only members, signs renewal with the enrolled device, and k
   const bodiless = await client.authorizeTeamRequest(profile, { method: 'POST', path: '/team/v1/splits/s-1/activate', confirm: { action: 'split_activate', target: 'Plan' } }, true)
   assert.equal(verify(null, Buffer.from(['cowork-confirm/v1', 'split_activate', 'POST', '/team/v1/splits/s-1/activate', '-',
     bodiless.headers['x-cowork-time'], bodiless.headers['x-cowork-nonce']].join('\n')), confirmKey, Buffer.from(bodiless.headers['x-cowork-confirm'], 'base64url')), true)
+  // Contract §8 point 3: an organization model call is signed as a /team/v1 one, over its body; only the three routes.
+  const modelBody = '{ "model": "deepseek-chat" }', modelDigest = createHash('sha256').update(modelBody).digest('base64url')
+  const model = await client.authorizeModelRequest(profile, 'POST', '/model/v1/responses', modelDigest)
+  assert.equal(model.headers.authorization, 'Bearer plugin-initial')
+  assert.equal(model.headers['x-cowork-confirm'], undefined)
+  checkProof('/model/v1/responses', 'POST', modelBody, new Headers(model.headers))
+  checkProof('/model/v1/models', 'GET', '', new Headers((await client.authorizeModelRequest(profile, 'GET', '/model/v1/models', createHash('sha256').update('').digest('base64url'))).headers))
+  // #346: Anthropic Messages, and Gemini's streaming call with the model reference's colons in the path, signed as they are.
+  checkProof('/model/v1/messages', 'POST', modelBody, new Headers((await client.authorizeModelRequest(profile, 'POST', '/model/v1/messages', modelDigest)).headers))
+  const gemini = '/model/v1beta/models/org:gemini-2.5-pro:streamGenerateContent'
+  checkProof(gemini, 'POST', modelBody, new Headers((await client.authorizeModelRequest(profile, 'POST', gemini, modelDigest)).headers))
+  for (const [method, path] of [['GET', '/model/v1/responses'], ['POST', '/model/v1/embeddings'], ['POST', '/team/v1/sample'], ['POST', '/model/v1/responses?x=1'],
+    ['GET', gemini], ['POST', gemini + '?alt=sse'], ['POST', '/model/v1beta/models/org:x:generateContent'], ['POST', '/model/v1beta/models/../x:streamGenerateContent'],
+    ['POST', '/model/v1beta/models/a//b:streamGenerateContent'], ['POST', '/model/v1/messages/batches']])
+    await assert.rejects(client.authorizeModelRequest(profile, method, path, modelDigest), /COWORK_MODEL_REQUEST/)
+  await assert.rejects(client.authorizeModelRequest(profile, 'POST', '/model/v1/responses', 'not-a-digest'), /COWORK_MODEL_REQUEST/)
+  await assert.rejects(client.authorizeModelRequest('another-profile', 'POST', '/model/v1/responses', modelDigest), CoworkAuthorizationExpired)
   assert.deepEqual(first.identity.models.organizationProviders, ['org'])
   assert.equal(enrolled, 1)
   assert.equal(first.identity.organization?.adminConsoleUrl, undefined)
@@ -308,4 +329,58 @@ test('a confirmed action without a display target is signed as one with a target
   const untargeted = await client.authorizeTeamRequest(profile!, { ...request, confirm: { action: 'publish' } }, true)
   assert.ok(untargeted.headers['x-cowork-confirm'])
   await assert.rejects(client.authorizeTeamRequest(profile!, { ...request, confirm: { action: 'publish', target: 7 as unknown as string } }, true), /COWORK_TEAM_REQUEST/)
+})
+
+test('code review 1: a renew request issues a new plugin credential; two-step and organization refusals keep Cowork\'s reason and page', async () => {
+  const { CoworkApiError, problemActionUrl } = await import('../app/main/cowork-session')
+  const records = new Map<string, unknown>()
+  const vault = {
+    async read<T>(key: string) { return structuredClone(records.get(key)) as T | undefined },
+    async save(key: string, value: unknown) { records.set(key, structuredClone(value)) },
+    async clear(key: string) { records.delete(key) }
+  }
+  const config = coworkConnection({ issuer: 'https://login.example/realms/test', origin: 'https://team.example', clientId: 'desktop' }, false)!
+  let issued = 0, refusal: Response | undefined
+  const client = new CoworkSession(config, vault, async input => {
+    const url = new URL(String(input))
+    if (refusal) return refusal
+    if (url.pathname === '/api/desktop/v1/session') return Response.json({ member: 'one', name: 'Member', organization: { id: 'tenant', name: 'Team' } })
+    if (url.pathname === '/api/desktop/v1/devices') return Response.json({ id: 'device', pluginCredential: 'token-0', pluginCredentialExpiresAt: new Date(Date.now() + 600_000).toISOString() })
+    if (url.pathname === '/api/desktop/v1/devices/device') return Response.json({ id: 'device', status: 'active' })
+    if (url.pathname === '/api/desktop/v1/devices/device/plugin-credential')
+      return Response.json({ pluginCredential: 'token-' + ++issued, pluginCredentialExpiresAt: new Date(Date.now() + 600_000).toISOString() })
+    throw new Error('unexpected ' + url.pathname)
+  })
+  const { profile } = await client.current({ access: 'a', refresh: 'r', expires: Date.now() + 600_000 })
+  const request = { method: 'GET', path: '/team/v1/me' }
+  assert.equal((await client.authorizeTeamRequest(profile!, request)).headers.authorization, 'Bearer token-0', 'the cached one')
+  assert.equal((await client.authorizeTeamRequest(profile!, { ...request, renew: true })).headers.authorization, 'Bearer token-1')
+  assert.equal((await client.authorizeTeamRequest(profile!, request)).headers.authorization, 'Bearer token-1', 'the new one is kept')
+  // A new sign-in on this device supersedes that credential (U6 12-06): the next call renews instead of handing it back.
+  assert.equal((await client.current({ access: 'b', refresh: 'r2', expires: Date.now() + 600_000 })).profile, profile)
+  assert.equal((await client.authorizeTeamRequest(profile!, request)).headers.authorization, 'Bearer token-2', 'not the superseded one')
+  assert.equal((await client.authorizeTeamRequest(profile!, request)).headers.authorization, 'Bearer token-2')
+  // Reading the session without a new sign-in keeps it.
+  await client.current()
+  assert.equal((await client.authorizeTeamRequest(profile!, request)).headers.authorization, 'Bearer token-2')
+  await assert.rejects(client.authorizeTeamRequest(profile!, { ...request, renew: 'yes' as unknown as true }), /COWORK_TEAM_REQUEST/)
+
+  for (const code of ['mfa_enrollment_required', 'mfa_rebind_required', 'org_platform_disabled', 'org_closed']) {
+    refusal = Response.json({ type: '/problems/forbidden/' + code, code: 'forbidden', reason: 'Reason ' + code,
+      actionUrl: 'https://team.example/account/security' }, { status: 403 })
+    const error = await client.current(undefined, { registeredOnly: true }).then(() => undefined, error => error)
+    assert.ok(error instanceof CoworkApiError, code)
+    assert.equal(error.code, code)
+    assert.equal(error.reason, 'Reason ' + code)
+    assert.equal(error.actionUrl, 'https://team.example/account/security')
+  }
+  refusal = Response.json({ code: 'session_expired', reason: 'Your password was reset.' }, { status: 401 })
+  const ended = await client.current(undefined, { registeredOnly: true }).then(() => undefined, error => error)
+  assert.ok(ended instanceof CoworkAuthorizationExpired)
+  assert.equal(ended.message, 'session_expired')
+  assert.equal(ended.reason, 'Your password was reset.')
+
+  assert.equal(problemActionUrl({ actionUrl: 'https://team.example/mfa?step=1' }, 'https://team.example'), 'https://team.example/mfa?step=1')
+  for (const actionUrl of ['http://team.example/mfa', 'https://evil.example/mfa', 'https://user:pw@team.example/', 'javascript:alert(1)', 7])
+    assert.equal(problemActionUrl({ actionUrl }, 'https://team.example'), undefined, String(actionUrl))
 })

@@ -161,6 +161,18 @@ export function settingsSections({ createElement: h, useEffect, useState }, { Sw
  */
 export const teamSection = id => typeof id === 'string' && id.startsWith('cowork-')
 
+/**
+ * Sections the cloud team workbench (Profile `host: cloud`, `edition: team`) does not list: 联网搜索 (Fig's, set by
+ * the product), 模型 (DSH's; the organization provides the models, in the product's own 模型与 API) and Agent 预设
+ * (DSH's; members do not switch presets there). Fig Cowork NOTICE 2026-12-07. DSH has no way to take another
+ * plugin's section out, and the presets package also runs new sessions' presets, so the cells are hidden rather than
+ * the packages switched off. The desktop team edition keeps them (members sign in to subscriptions and add their own APIs).
+ */
+export const cloudTeamHiddenSections = Object.freeze(['fig-web-search', 'models', 'agent-presets'])
+/** The section the dialog shows instead when it would open on a hidden one (DSH opens its first row by default). */
+const fallbackSection = 'general'
+export const hiddenSection = (id, state) => state?.host === 'cloud' && state?.edition === 'team' && cloudTeamHiddenSections.includes(id)
+
 export function installSettingsGroups(ctx, profile) {
   const marked = new Set()
   function mark() {
@@ -169,14 +181,25 @@ export function installSettingsGroups(ctx, profile) {
     const entries = [...slotEntries(ctx, 'settings.section')].filter(entry => entry?.options?.id)
       .map((entry, index) => ({ id: entry.options.id, order: entry.options.order ?? 0, index }))
       .sort((a, b) => a.order - b.order || a.index - b.index)
-    const team = profile.getSnapshot()?.edition === 'team' && cells.length === entries.length
-    let first = true
+    const state = profile.getSnapshot()
+    const aligned = cells.length === entries.length
+    const team = state?.edition === 'team' && aligned
+    let first = true, activeHidden = false
     for (const [index, cell] of cells.entries()) {
       const grouped = team && teamSection(entries[index].id)
+      const hidden = aligned && hiddenSection(entries[index].id, state)
       cell.toggleAttribute('data-fig-settings-group', grouped)
+      cell.toggleAttribute('data-fig-settings-hidden', hidden)
       if (grouped && first) { cell.setAttribute('data-fig-settings-group-first', t('settings.teamEdition')); first = false }
       else cell.removeAttribute('data-fig-settings-group-first')
-      if (grouped) marked.add(cell)
+      if (grouped || hidden) marked.add(cell)
+      if (hidden && cell.getAttribute('aria-current') === 'true') activeHidden = true
+    }
+    if (activeHidden) {
+      const fallback = /** @type {HTMLElement | undefined} */ (cells[entries.findIndex(entry => entry.id === fallbackSection)])
+      const actions = settingsActions(ctx)
+      if (typeof actions?.select === 'function') actions.select(fallbackSection)
+      else fallback?.click()
     }
   }
   const stop = watchPage({ name: 'settings groups', childList: true, within: '[data-shortcut-modal="settings"]', run: mark })
@@ -184,6 +207,6 @@ export function installSettingsGroups(ctx, profile) {
   mark()
   return () => {
     stop(); unsubscribe()
-    for (const cell of marked) { cell.removeAttribute('data-fig-settings-group'); cell.removeAttribute('data-fig-settings-group-first') }
+    for (const cell of marked) for (const name of ['data-fig-settings-group', 'data-fig-settings-group-first', 'data-fig-settings-hidden']) cell.removeAttribute(name)
   }
 }

@@ -1,0 +1,12 @@
+{
+  "name": "@local/dsh-provider-cowork",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Fig Cowork organization models in the team edition, through main's signing forwarder. Local use only.",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml"
+  }
+}

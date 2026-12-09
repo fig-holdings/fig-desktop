@@ -41,6 +41,14 @@ export function profileShellDefaults(): ShellProfile {
   return { pluginMenuActions: false, pinnedPanels: undefined, activity: { views: true, figures: true, usage: true, filter: true, sessionGroups: true } }
 }
 
+/** The desktop team edition's look, the same as the cloud workbench's (user QA16 2026-12-03): the sidebar keeps Task
+ * activity, the Cowork market, projects, files and results; plugins, automation and the rest go in 更多. Panels a member
+ * pins or unpins themselves (fig/panel-pins.json) still win. The ids are Cowork's panels (cowork base). */
+export function teamShell(): ShellProfile {
+  return { pluginMenuActions: false, pinnedPanels: [taskActivityPanel, 'cowork-market', 'cowork-projects', 'cowork-files', 'cowork-results'],
+    activity: { views: false, figures: false, usage: false, filter: false, sessionGroups: false } }
+}
+
 export type ExternalPluginStatus =
   /** Installed and selected. */
   | 'ready'
@@ -65,6 +73,8 @@ export interface ExternalPluginState {
   /** The plugin group it belongs to. A failure in the group's base layer stops all of it;
    * a failure in a business plugin stops that plugin only. */
   group?: string
+  /** The group's display name, as its packages declare it (`fig.groupTitle`); the Plugins page shows the group id without it. */
+  groupTitle?: string
   /** The business plugin it belongs to; absent for the base layer and for packages outside a group. */
   plugin?: string
   /** The business plugin's display name, as its packages declare it (`fig.pluginTitle`). */
@@ -82,6 +92,28 @@ export interface ExternalPluginState {
   reason?: string
 }
 
+/** The cloud workbench's tab icon (ProfileState.productIcon). */
+export interface ProductIcon {
+  svg?: string
+  svgDark?: string
+  png?: string
+}
+
+/** A product icon's largest data URI, in characters. */
+export const productIconLimit = 64 * 1024
+const iconPattern = { svg: /^data:image\/svg\+xml[;,]/, svgDark: /^data:image\/svg\+xml[;,]/, png: /^data:image\/png[;,]/ } as const
+
+/** The product icon's well-formed parts: data URIs of their kind within the limit, without quotes or markup characters. */
+export function productIcon(value: unknown): ProductIcon | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const result: ProductIcon = {}
+  for (const key of Object.keys(iconPattern) as (keyof ProductIcon)[]) {
+    const item = (value as Record<string, unknown>)[key]
+    if (typeof item === 'string' && item.length <= productIconLimit && iconPattern[key].test(item) && !/["'<>\s\\]/.test(item)) result[key] = item
+  }
+  return Object.keys(result).length ? result : undefined
+}
+
 /** The Profile as packages see it. */
 export interface ProfileState {
   id: string
@@ -91,6 +123,10 @@ export interface ProfileState {
   /** Cloud workbench only: the browser tab's product name per interface language, from the product's Profile
    * (Fig Cowork, 2026-12-02); fig-skin puts it where DSH writes 「DeepSeek Harness」. */
   productTitle?: { zh?: string, en?: string }
+  /** Cloud workbench only: the browser tab's icon, from the product's Profile (Fig Cowork NOTICE 2026-12-07). Each a data
+   * URI (`image/svg+xml` or `image/png`, at most 64 KB); fig-skin puts them where DSH's index.html names its own icons.
+   * `svgDark` is for a dark system appearance (the light one otherwise); `png` is the apple-touch-icon. */
+  productIcon?: ProductIcon
   /** DSH starts in this Profile so far, this one included. */
   dshGeneration: number
   shell: ShellProfile

@@ -23,6 +23,7 @@ import { coworkGroup, nextGeneration, type ProfileDescriptor, type TrustedKey } 
 import type { ProfileState } from '../../harness/shared/profile-contract.ts'
 import { pnpmShim, windowsPnpmShim, pnpmVersion } from './pnpm-shim'
 import { startCoworkPluginBridge } from './cowork-plugin-bridge'
+import { startCoworkModelForwarder } from './cowork-model-forwarder'
 import type { TeamAuthorization, TeamRequestProof } from './cowork-session'
 import { applyTeamMarketPolicy, teamBundleAllowlist } from './team-market-plugins'
 import { inviteRuntime, lockedInstallEnvironment, npmRegistries, type FetchNodeArchive } from './managed-node'
@@ -66,6 +67,10 @@ export interface ServiceOptions {
   attentionBootstrap?: string
   modelCatalogBootstrap?: string
   authorizeTeamRequest?: (profile: string, request: TeamRequestProof, confirmed: boolean) => Promise<TeamAuthorization>
+  /** One organization model call's signature (cowork-model-forwarder.ts, Fig Cowork Desktop contract §8). */
+  authorizeModelRequest?: (profile: string, method: string, path: string, bodySha256: string, renew?: boolean) => Promise<TeamAuthorization>
+  /** Cowork refused an organization model call's credential or device: check the team sign-in again. */
+  coworkExpired?: (profile: string) => void
   /** Cowork edition events kept on disk (cowork-events.ts); the plugin bridge's failures go there too. */
   coworkLog?: (line: string) => void
   authorizeLocalJob?: (profile: string, plugin: string, action: string) => Promise<{ expiresAt: string }>
@@ -194,6 +199,8 @@ export class DshService extends EventEmitter {
     this.attention = undefined
     let teamBridge: Awaited<ReturnType<typeof startCoworkPluginBridge>> | undefined
     let teamCapability: string | undefined
+    let modelForwarder: Awaited<ReturnType<typeof startCoworkModelForwarder>> | undefined
+    let modelKey: string | undefined
     this.update({ phase: 'checking', message: tr('检查本机运行环境', 'Checking the local runtime'), logs: [], error: undefined, pid: undefined })
     try {
       await this.options.ensureCurrent?.()
@@ -217,6 +224,15 @@ export class DshService extends EventEmitter {
             confirm: (action, target, signal) => confirmTeamAction(profile.id, action, target, signal)
           } : undefined, line => { this.log(sanitizeLog(line)); this.options.coworkLog?.(sanitizeLog(line)) })
       }
+      // The organization models' loopback forwarder (contract §8): DSH's cowork routes reach it with this launch's key.
+      const authorizeModel = this.options.authorizeModelRequest
+      if (this.attention && authorizeModel && profile?.edition === 'team') {
+        modelKey = randomBytes(32).toString('hex')
+        modelForwarder = await startCoworkModelForwarder({ key: modelKey, signal: controller.signal,
+          authorize: (method, path, digest, renew) => authorizeModel(profile.id, method, path, digest, renew),
+          expired: () => this.options.coworkExpired?.(profile.id),
+          log: line => { this.log(sanitizeLog(line)); this.options.coworkLog?.(sanitizeLog(line)) } })
+      }
       if (controller.signal.aborted) return
       this.update({ phase: 'starting', message: tr('正在启动 DSH', 'Starting DSH'), nodeVersion: command.version })
       const windows = process.platform === 'win32'
@@ -231,11 +247,12 @@ export class DshService extends EventEmitter {
       if (this.attention) {
         const bootstrapPipe = (windows ? child.stdin : child.stdio[3]) as Writable
         bootstrapPipe.on('error', () => controller.abort())
-        bootstrapPipe.end(JSON.stringify({ ...this.attention, teamPort: teamBridge?.port, teamCapability, managedCowork: profile?.managedCowork,
+        bootstrapPipe.end(JSON.stringify({ ...this.attention, teamPort: teamBridge?.port, teamCapability, modelPort: modelForwarder?.port, modelKey,
+          managedCowork: profile?.managedCowork,
           allowedMarketBundles: prepared.allowedMarketBundles }))
       } else if (windows) child.stdin?.end()
       this.child = child
-      child.once('exit', () => { teamBridge?.close(); if (this.child === child) this.emit('process-exit') })
+      child.once('exit', () => { teamBridge?.close(); modelForwarder?.close(); if (this.child === child) this.emit('process-exit') })
       this.update({ pid: child.pid })
       await new Promise<void>((resolve, reject) => {
         let settled = false
@@ -304,6 +321,7 @@ export class DshService extends EventEmitter {
       })
     } catch (error) {
       teamBridge?.close()
+      modelForwarder?.close()
       if (this.child?.pid) await this.stopChild(this.child)
         .catch(cleanupError => this.log(tr('启动清理：', 'Startup cleanup: ') + errorText(cleanupError)))
       this.child = undefined

@@ -284,3 +284,12 @@ test('the account route shows only Fig\'s own messages, never upstream text that
   const failed = await accountCall('login', { session, limits })
   assert.equal(failed.error.message, uiText('ChatGPT 登录未完成，请重试。', 'ChatGPT sign-in did not finish. Try again.'))
 })
+
+test('a signed-out model list says to sign in, not that the account action failed (QA19)', async () => {
+  const signedOut = Object.assign(new Error('signed out'), { code: loginRequired })
+  const reply = await accountCall('models', { settingsModels: async () => { throw signedOut } })
+  assert.equal(reply.ok, false)
+  assert.match(reply.error.message, /ChatGPT/)
+  assert.notEqual(reply.error.message, uiText('ChatGPT 账号操作失败。', 'The ChatGPT account action failed.'))
+  assert.equal(reply.error.message, uiText('ChatGPT 未登录或登录已失效。请在设置「ChatGPT 账号」中登录后重试。', 'ChatGPT is not signed in, or the sign-in expired. Sign in under Settings › ChatGPT Account, then retry.'))
+})

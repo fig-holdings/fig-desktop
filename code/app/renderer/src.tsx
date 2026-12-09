@@ -69,8 +69,9 @@ function Startup() {
           : cowork === 'clock' ? t('本机时间与 Cowork 相差太大。请在「系统设置 › 通用 › 日期与时间」中自动设置时间，再重新检查。', 'This Mac’s time is too far from Cowork’s. Turn on automatic time in System Settings › General › Date & Time, then check again.')
           : state.cowork?.reason ?? t('检查网络连接后重新尝试。', 'Check your connection and try again.')}</p>
         <div className="actions">
+          {state.cowork?.webAction && <button className="primary" onClick={() => void action(() => window.fig.editionAction('web'))}>{t('去网页完成', 'Finish on the Web')}</button>}
           {cowork === 'expired' && <button className="primary" onClick={() => void action(() => window.fig.editionAction('team'))}>{t('重新登录', 'Sign In Again')}</button>}
-          {(cowork === 'waiting' || cowork === 'unavailable' || cowork === 'not-wired' || cowork === 'clock') && <button className="primary" onClick={() => void action(() => window.fig.editionAction('check'))}>{t('重新检查', 'Check Again')}</button>}
+          {(cowork === 'waiting' || cowork === 'unavailable' || cowork === 'not-wired' || cowork === 'clock') && <button className={state.cowork?.webAction ? undefined : 'primary'} onClick={() => void action(() => window.fig.editionAction('check'))}>{t('重新检查', 'Check Again')}</button>}
           <button onClick={() => void action(() => window.fig.editionAction('personal'))}>{t('回到个人版', 'Return to Personal')}</button>
         </div>
         {actionError && <p className="action-error" role="alert">{actionError}</p>}

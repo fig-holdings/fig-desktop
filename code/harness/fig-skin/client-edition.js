@@ -40,16 +40,23 @@ export function installEdition(ctx, react, primitives, profile, openSettings, so
     const name = state?.name?.trim()
     const label = name || t('edition.login')
     const chinese = locale.locales.find(item => item.id === figLocales[0])?.id
+    const theme = ctx.theme.getTheme().preference, language = locale.active === chinese ? 'zh' : locale.active
+    // DSH's Menu draws no selection inside a submenu (0.2.2-rc.5 passes selectedIds to the top level only), so the
+    // chosen theme and language carry their own check mark (QA03 2026-12-02).
+    const choice = (id, label, current) => id !== current ? label : h('span', { style: { display: 'flex', alignItems: 'center', gap: '16px' } },
+      h('span', null, label), h('svg', { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true, 'data-fig-selected': '',
+        style: { marginLeft: 'auto', color: 'var(--dsw-alias-state-business-primary)' } },
+      h('path', { d: 'M3.5 8.5l3 3 6-7', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' })))
     const items = [
       { id: 'settings', label: t('edition.settings'), icon: icon(IconSettingsOutlineMedium), shortcut: settingsShortcut },
       { id: 'appearance', label: t('more-menu.appearance'), icon: icon(IconLightOutlineMedium), submenu: [
-        { id: 'light', label: t('more-menu.light'), icon: icon(themeIcons.light) },
-        { id: 'dark', label: t('more-menu.dark'), icon: icon(themeIcons.dark) },
-        { id: 'system', label: t('more-menu.system'), icon: icon(themeIcons.system) }
+        { id: 'light', label: choice('light', t('more-menu.light'), theme), icon: icon(themeIcons.light) },
+        { id: 'dark', label: choice('dark', t('more-menu.dark'), theme), icon: icon(themeIcons.dark) },
+        { id: 'system', label: choice('system', t('more-menu.system'), theme), icon: icon(themeIcons.system) }
       ] },
       { id: 'language', label: t('more-menu.language'), icon: icon(IconGlobeOutlineMedium), submenu: [
-        { id: 'zh', label: t('more-menu.chinese'), icon: languageIcon(h, 'zh'), disabled: !chinese },
-        { id: 'en', label: t('more-menu.english'), icon: languageIcon(h, 'en'), disabled: !locale.locales.some(item => item.id === 'en') }
+        { id: 'zh', label: choice('zh', t('more-menu.chinese'), language), icon: languageIcon(h, 'zh'), disabled: !chinese },
+        { id: 'en', label: choice('en', t('more-menu.english'), language), icon: languageIcon(h, 'en'), disabled: !locale.locales.some(item => item.id === 'en') }
       ] },
       { type: 'separator', id: 'account-divider' },
       ...name && state?.adminConsoleUrl ? [{ id: 'admin', label: t('edition.admin'), icon: icon(IconShieldOutlineMedium) }] : [],
@@ -65,7 +72,7 @@ export function installEdition(ctx, react, primitives, profile, openSettings, so
         className: 'fig-cowork-anchor',
         listClassName: 'fig-cowork-menu',
         submenuBackLabel: t('edition.back'), onClose: () => setOpen(false),
-        selectedIds: [ctx.theme.getTheme().preference, locale.active === chinese ? 'zh' : locale.active],
+        selectedIds: [theme, language],
         anchor: h('button', { type: 'button', ref: trigger,
           [coworkTrigger]: name ? 'signed-in' : 'signed-out',
           'data-collapsed': !wide, 'aria-label': name ? t('edition.account') : label,

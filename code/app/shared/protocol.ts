@@ -2,7 +2,7 @@ export type ServicePhase = 'idle' | 'checking' | 'starting' | 'ready' | 'stoppin
 type Appearance = 'light' | 'dark' | 'system'
 /** The language of Fig's own text: Chinese or English (main/language.ts). */
 export type UiLanguage = 'zh' | 'en'
-export type EditionAction = 'personal' | 'team' | 'signOut' | 'check' | 'removeDevice'
+export type EditionAction = 'personal' | 'team' | 'signOut' | 'check' | 'removeDevice' | 'web'
 export interface EditionState {
   edition: 'personal' | 'team'
   available: boolean
@@ -12,6 +12,8 @@ export interface EditionState {
   screen?: 'signing-in' | 'waiting' | 'expired' | 'unavailable' | 'not-wired' | 'clock'
   /** Cowork's own text for the person when it gave one (problem+json `reason`), shown as is. */
   reason?: string
+  /** Cowork named a page where the person fixes this (two-step setup): the screen offers 「去网页完成」 (action `web`). */
+  webAction?: boolean
   name?: string
   organization?: string
   adminConsoleUrl?: string

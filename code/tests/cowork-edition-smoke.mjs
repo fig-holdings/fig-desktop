@@ -33,7 +33,8 @@ async function checkContract() {
 }
 const models = {
   // §4.9 (2026-11-24): each organization provider says whether the platform or the tenant supplies it.
-  organizationProviders: [{ id: 'organization-proxy', source: 'platform' }], allowPersonal: false,
+  // `cowork` and `cowork-chat` are Fig Cowork's own routes (contract §8), listed by /model/v1/models below through main's forwarder.
+  organizationProviders: [{ id: 'organization-proxy', source: 'platform' }, { id: 'cowork', source: 'platform' }, { id: 'cowork-chat', source: 'tenant' }], allowPersonal: false,
   defaultModel: { provider: 'organization-proxy', model: 'organization-demo' }
 }
 const marketPolicy = process.argv.includes('--market-policy')
@@ -112,6 +113,14 @@ const server = createServer(async (req, res) => {
       checkProof('/team/v1/fig-smoke', '')
       return json({ ok: true })
     }
+    if (req.url === '/model/v1/models') {
+      assert.equal(req.headers.authorization, 'Bearer ' + pluginToken)
+      checkProof(req.url, '')
+      record(200, undefined)
+      return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ object: 'list', default: null, data: [
+        { id: 'deepseek-chat', object: 'model', source: 'platform', name: 'DeepSeek Chat', api: 'openai-responses', route: 'cowork' },
+        { id: 'org:abc', object: 'model', source: 'tenant_api', name: 'Org Chat', api: 'openai-completions', route: 'cowork-chat' }] }))
+    }
     if (req.url === '/team/v1/plugin-tickets') {
       assert.equal(req.headers.authorization, 'Bearer ' + pluginToken)
       checkProof(req.url, body)
@@ -123,7 +132,7 @@ const server = createServer(async (req, res) => {
       return json({ ...value, keyId: 'decision-fixture', ticket: signed + '.' + sign(null, Buffer.from(signed), keyPair.privateKey).toString('base64url') }, 201)
     }
     assert.equal(req.headers.authorization, 'Bearer fixture-access')
-    if (req.url === '/api/desktop/v1/session') return json({ member: memberId, name: '唐溪',
+    if (req.url.split('?')[0] === '/api/desktop/v1/session') return json({ member: memberId, name: '唐溪',
       organization: invited ? { id: organizationId, name: '测试组织', ...adminConsolePath !== undefined ? { adminConsolePath } : {} } : null, models,
       plugins: {}, marketPlugins: { allowed: allowMemberMarketPlugins === true }, version: 's1',
       // The default run is Cowork before team plugins (no grant, no plugin group), outside the contract; the managed runs
@@ -411,6 +420,9 @@ async function verifyDesktop() {
       assert.equal(await item('切换到个人版').locator('svg use[href="#dsw-icon-user-outline-medium"]').count(), 1)
       await item('主题外观').click()
       await item('深色').waitFor()
+      // QA03: DSH's submenu draws no selection, so the chosen theme carries Fig's check mark.
+      assert.deepEqual(await Promise.all(['浅色', '深色', '跟随系统'].map(name => item(name).locator('[data-fig-selected]').count())),
+        ['浅色', '深色', '跟随系统'].map(name => name === label ? 1 : 0))
       const layout = await page.evaluate(() => ({ width: innerWidth, scheme: document.body.hasAttribute('data-ds-dark-theme') ? 'dark' : 'light',
         scrollWidth: document.documentElement.scrollWidth, menus: [...document.querySelectorAll('[role="menu"]:not([hidden])')]
           .filter(element => element.getClientRects().length).map(element => { const { left, right } = element.getBoundingClientRect(); return { left, right } }) }))
@@ -470,17 +482,25 @@ async function verifyDesktop() {
   const groups = () => page.locator('[role="menu"] [role="group"][data-fig-model-source]').evaluateAll(nodes => nodes
     .toSorted((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top).map(node =>
     [node.getAttribute('data-fig-model-source'), node.querySelector('[data-menu-group-heading]')?.textContent, node.getAttribute('data-fig-model-blocked')]))
+  await page.locator('[role="menu"] [role="group"]').filter({ hasText: 'Org Chat' }).first().waitFor({ timeout: 30_000 })
   const before = await groups()
-  assert.equal(before[0][0], 'organization'); assert.match(before[0][1], / 组织$/)
-  assert.deepEqual(before.slice(1).map(group => [group[0], group[2]]), [['personal-api', '组织已停用个人模型'], ['personal-api', '组织已停用个人模型']])
-  assert.match(await page.locator('[role="menu"] [role="group"][data-fig-model-source="organization"] [role="menuitemradio"]').first().textContent(), /organization-demo.*默认/)
+  // QA35: Fig Cowork's two routes are one group under one heading, first; the other organization route keeps 「… 组织」.
+  assert.deepEqual(before.slice(0, 3).map(group => [group[0], group[1]]), [['organization', 'Fig Cowork · 组织提供'], ['organization', 'Fig Cowork · 组织提供'], ['organization', before[2][1]]])
+  assert.match(before[2][1], / 组织$/)
+  const headings = await page.locator('[role="menu"] [role="group"][data-fig-model-source="organization"] > [data-menu-group-heading]').evaluateAll(nodes =>
+    nodes.filter(node => node.getBoundingClientRect().height > 0).map(node => node.textContent))
+  assert.deepEqual(headings.filter(text => text === 'Fig Cowork · 组织提供'), ['Fig Cowork · 组织提供'], 'one Fig Cowork heading')
+  await page.locator('[role="menu"] [role="group"][data-fig-model-source="organization"]').first().screenshot({ path: join(evidence, 'qa35-cowork-group.png') }).catch(() => {})
+  await page.locator('[role="menu"]').filter({ has: page.locator('[role="menuitemradio"]') }).last().screenshot({ path: join(evidence, 'qa35-model-menu.png') })
+  assert.deepEqual(before.slice(3).map(group => [group[0], group[2]]), [['personal-api', '组织已停用个人模型'], ['personal-api', '组织已停用个人模型']])
+  assert.match(await page.locator('[role="menu"] [role="group"][data-fig-model-source="organization"] [role="menuitemradio"]').filter({ hasText: 'organization-demo' }).first().textContent(), /organization-demo.*默认/)
   await page.keyboard.press('Escape'); await page.keyboard.press('Escape')
   models.allowPersonal = true
   await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0].emit('focus') })
   await until(async () => page.evaluate(async () => (await window.__FIG_EDITION__.read()).allowPersonal === true),
     {timeout:10_000, message:'The tenant policy update did not reach the page'})
   await openModels()
-  assert.deepEqual((await groups()).map(group => group[2]), [null, null, null], 'Personal groups open again')
+  assert.deepEqual((await groups()).map(group => group[2]), [null, null, null, null, null], 'Personal groups open again')
   await page.locator('[role="menu"] [role="group"][data-fig-model-source="personal-api"] [role="menuitemradio"]').first().click()
   await until(async () => await triggerSource.getAttribute('data-fig-model-source') === 'personal-api')
   assert.equal(await triggerSource.getAttribute('title'), '我的 API · 不占团队额度')

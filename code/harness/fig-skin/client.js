@@ -4,8 +4,9 @@ import { extendMoreMenu } from './client-more-menu.js'
 import { limitLanguageMenu } from './client-languages.js'
 import { remindOverlaps } from './client-plugin-overlaps.js'
 import { installSettingsGroups, settingsSections } from './client-settings.js'
-import { customPluginsTab } from './client-custom-plugins.js'
+import { customPluginsTab, installedHideCss } from './client-custom-plugins.js'
 import { teamPluginsCss, teamPluginsTab } from './client-team-plugins.js'
+import { extensionGroups, extensionPackageNames, extensionPluginsCss, extensionPluginsTab } from './client-extension-plugins.js'
 import { installBrand } from './client-brand.js'
 import { installSidebarIcons } from './client-sidebar-icons.js'
 import { installRailToggle } from './client-rail-toggle.js'
@@ -102,7 +103,7 @@ window.__ModuleLoader__.load({
         ctx.inject(['figEditionSource'], scope => {
           scope.effect(() => installEdition(scope, react, primitives, profile, openSettings, scope.figEditionSource))
         })
-        ctx.effect(() => installTeamModels(ctx, profile))
+        ctx.effect(() => installTeamModels(ctx, profile, react))
         ctx.slots.inject('sidebar.panellist.actions', () => ctx.slots.register(
           { name: 'sidebar.panellist.actions', id: 'fig-panel-pins', order: -10 }, PanelRows
         ))
@@ -151,6 +152,22 @@ window.__ModuleLoader__.load({
             }, () => h(TeamPlugins)))
           })
           return () => { active = false; dispose?.() }
+        })
+        // 「扩展插件」 to the right of 个人版插件: personal Profiles with an external plugin group (client-extension-plugins.js).
+        ctx.effect(() => {
+          let active = true, dispose, style
+          void profile.ready.then(value => {
+            const groups = extensionGroups(value?.plugins)
+            if (!active || value?.edition === 'team' || !groups.length) return
+            const ExtensionPlugins = extensionPluginsTab(react, { Switch }, profile)
+            style = document.createElement('style')
+            style.textContent = installedHideCss(extensionPackageNames(groups)) + extensionPluginsCss
+            document.head.append(style)
+            dispose = ctx.slots.inject('plugins.tab', () => ctx.slots.register({
+              name: 'plugins.tab', id: 'fig-extension-plugins', order: 105, label: () => t('main.extensionPlugins')
+            }, props => h(ExtensionPlugins, { ...props, ctx })))
+          })
+          return () => { active = false; dispose?.(); style?.remove() }
         })
         ctx.effect(() => {
           const style = document.createElement('style')

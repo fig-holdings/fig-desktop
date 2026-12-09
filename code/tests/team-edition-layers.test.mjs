@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { cloudDirect, projectTeamGroups } from '../harness/fig-skin/client-team-models.js'
+import { cloudDirect, continuedGroups, lockedProvider, projectTeamGroups } from '../harness/fig-skin/client-team-models.js'
 import { teamUnits, unitState } from '../harness/fig-skin/client-team-plugins.js'
 import { parseDescriptor } from '../app/main/profile.ts'
 
@@ -18,6 +18,27 @@ test('team model groups: organization first as 「<vendor> 组织」, the defaul
   assert.deepEqual(projected[0].models[1].badge, { text: 'New', tone: 'info' }, 'A provider badge is kept')
   assert.equal(projected[1], groups[0], 'A personal group is passed through as it is')
   assert.deepEqual(projectTeamGroups(groups, undefined).map(group => group.id), groups.map(group => group.id))
+})
+
+test('Fig Cowork\'s two routes: first, next to each other, without the 组织 suffix, and shown as one group (QA35)', () => {
+  const name = 'Fig Cowork · 组织提供'
+  const groups = [
+    { id: 'deepseek-official', name: 'DeepSeek', models: [{ id: 'flash', name: 'Flash' }] },
+    { id: 'cowork-chat', name, models: [{ id: 'org:abc', name: 'Org Chat' }] },
+    { id: 'tenant-key', name: 'Anthropic', models: [{ id: 'opus', name: 'Opus' }] },
+    { id: 'cowork', name, models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }] }
+  ]
+  const projected = projectTeamGroups(groups, { organizationProviders: ['cowork', 'cowork-chat', 'tenant-key'], platformProviders: ['cowork'] }, n => `${n} 组织`, { default: '默认', quota: '计入额度' })
+  assert.deepEqual(projected.map(group => [group.id, group.name]), [['cowork', name], ['cowork-chat', name], ['tenant-key', 'Anthropic 组织'], ['deepseek-official', 'DeepSeek']])
+  // DSH's MenuGroup: <section data-menu-group><span data-menu-group-start/><div data-menu-group-heading>name</div>…rows</section>
+  const section = (heading, next) => ({ querySelector: () => ({ textContent: heading }), nextElementSibling: next })
+  const other = section('DeepSeek'), chat = section(name, other), platform = section(name, chat), first = section('Anthropic 组织', platform)
+  const names = new Set([name])
+  assert.deepEqual(continuedGroups([first, platform, chat, other], names), [chat], 'only the second Cowork group loses its heading')
+  const apart = section(name), lone = section(name, other)
+  assert.deepEqual(continuedGroups([lone, other, apart], names), [], 'groups that are not next to each other stay apart')
+  const twin = section('OpenAI'), twin0 = section('OpenAI', twin)
+  assert.deepEqual(continuedGroups([twin0, twin], names), [], 'two personal routes with the same name stay two groups')
 })
 
 test('Team plugins tab: base layer and business plugins, each on, off with its reason, or not enabled', () => {
@@ -86,4 +107,37 @@ test('cloud workbench: once cloudProviders is given, only it and the organizatio
   assert.equal(cloudDirect('cowork-mine', teamModels({ organizationProviders: [], cloudProviders: ['cowork', 'cowork-mine'] })), false, 'an empty organization list is fine')
   assert.equal(cloudDirect('my-openai', undefined), false)
   assert.equal('cloudProviders' in teamModels({ organizationProviders: ['cowork'] }), false)
+})
+
+test('cloud: pi-ai\'s session id goes on the calls of the routes the Profile names, and no others (#346)', async () => {
+  const { cloudModelRoutes, cloudSessionHeaders } = await import('../harness/fig-skin/index.js')
+  const teamModels = { organizationProviders: [{ id: 'cowork-messages', source: 'platform' }], cloudProviders: ['cowork-messages', 'cowork-mine-gemini'] }
+  assert.deepEqual([...cloudModelRoutes(teamModels)], ['cowork-messages', 'cowork-mine-gemini'])
+  const hooks = []
+  const ctx = { on: (name, listener) => hooks.push([name, listener]) }
+  cloudSessionHeaders(ctx, { host: 'cloud', teamModels })
+  const [[name, listener]] = hooks
+  assert.equal(name, 'llm-pi-ai/request-headers')
+  const prepared = provider => {
+    const headers = new Headers()
+    let continued = false
+    const result = listener({ provider, sessionId: 'session-9' }, headers, () => { continued = true; return headers })
+    assert.equal(continued && result === headers, true, 'the waterfall goes on')
+    return headers.get('x-client-request-id')
+  }
+  assert.equal(prepared('cowork-mine-gemini'), 'session-9')
+  assert.equal(prepared('my-anthropic'), null, 'a route the product does not name is left alone')
+  cloudSessionHeaders(ctx, { host: 'desktop', teamModels })
+  cloudSessionHeaders(ctx, { host: 'cloud' })
+  assert.equal(hooks.length, 1, 'not on the desktop (provider-cowork adds it there), nor without routes')
+})
+
+test('cloud Models settings: routes the Profile names are read-only cards (QA07)', async () => {
+  const { teamModels } = await import('../harness/shared/team-models.ts')
+  const settings = teamModels({ organizationProviders: [{ id: 'cowork', source: 'platform' }], cloudProviders: ['cowork-personal'] })
+  assert.equal(lockedProvider('cowork', settings), true)
+  assert.equal(lockedProvider('cowork-personal', settings), true)
+  assert.equal(lockedProvider('my-openai', settings), false)
+  assert.equal(lockedProvider('cowork', teamModels({ organizationProviders: ['cowork'] })), true, 'no cloud list still locks the organization route')
+  assert.equal(lockedProvider('cowork', undefined), false)
 })

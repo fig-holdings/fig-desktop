@@ -12,6 +12,8 @@ const prefix = '/fig-side-chat'
 
 export async function apply(ctx) {
   const sideChat = sideChatService(join(dshHome(), 'fig', 'side-chats.json'), () => ctx.get('sessionController'), () => ctx.get('workspaceChanges'))
+  // For other packages (Cowork's agent tools): a side chat's main Session, undefined for any other Session.
+  ctx.provide('figSideChat', Object.freeze({ version: 1, mainOf: async sessionId => { await sideChat.loaded; return sideChat.mainOf(sessionId) } }))
   const { createUserMessage } = await fromDsh('@deepseek-ai/dsh-llm')
   ctx.on('agent/pre-step', async ({ agent, signal }, next) => {
     const decision = await next()

@@ -48,34 +48,17 @@ export const surfaceTokens = {
   '--dsw-alias-label-caption': {light: 'rgba(0, 0, 0, .6)', dark: 'rgba(255, 255, 255, .5)'}
 }
 
-// Team Profiles in dark take OpenLLM's two layers instead (the personal
-// edition keeps the two surfaces above): page #010101; sidebar, top bar, cards, panels and popovers #09090b (layer-1 follows the
-// sidebar fill through surfaceTokens); the composer card one step lighter #18181b with its attachment button #2c2c2e;
-// borders l2 10% and l3 14% (l1 unchanged); hover and selection 6%; layer-2, the in-card wash, white 5%. Text keeps the
-// two greys above. Light values are DSH's own or surfaceTokens', so both editions stay identical in light. The
-// personal edition keeps #151517 / #1b1b1c.
-export const teamDarkTokens = {
-  '--dsw-alias-bg-base': {light: 'var(--dsw-static-neutral-bluish-60)', dark: '#010101'},
-  '--dsw-specific-sidebar-fill': {light: 'var(--dsw-static-neutral-bluish-50)', dark: '#09090b'},
-  '--dsw-alias-bg-layer-2': {light: 'var(--dsw-static-neutral-bluish-00)', dark: 'rgba(255, 255, 255, .05)'},
-  '--dsw-specific-input-major': {light: 'var(--dsw-static-neutral-bluish-00)', dark: '#18181b'},
-  '--dsw-specific-selector': {light: 'var(--dsw-static-neutral-bluish-60)', dark: '#2c2c2e'},
-  '--dsw-alias-border-l2': {light: '#0000001a', dark: 'rgba(255, 255, 255, .1)'},
-  '--dsw-alias-border-l3': {light: '#0000001f', dark: 'rgba(255, 255, 255, .14)'},
-  '--dsw-alias-interactive-bg-hover': {light: '#2631480f', dark: 'rgba(255, 255, 255, .06)'}
+// Personal and team use the same surface tokens. Keep the team's previous
+// light-mode border and hover alpha values on the DSH theme element.
+const teamLightCss = `
+:root[data-fig-team] body:not([data-ds-dark-theme]){
+  --dsw-alias-border-l2:#0000001a;
+  --dsw-alias-border-l3:#0000001f;
+  --dsw-alias-interactive-bg-hover:#2631480f;
 }
-
-// Fig's own cards (figUi Card, Metric, RingMetric, GroupCard) follow the team plugins' .cw-pn in team dark: no border,
-// a 6.5% white ring and a faint shadow. Light keeps the thin border. light-dark() follows the scheme DSH sets.
-// DSH's modal panels (设置 and its kin) paint layer-2, which team dark makes a 5% white wash: with nothing opaque under
-// it the page showed through the settings dialog (L4-3 round two). They take the sidebar fill, as in the personal edition.
-export const teamCss = `
-:root[data-fig-team] [role="dialog"][class*="_panel"]{background:light-dark(var(--dsw-alias-bg-layer-2),var(--dsw-specific-sidebar-fill))}
-:root[data-fig-team] .fig-ui-card{border-color:light-dark(var(--dsw-alias-border-l2),transparent);box-shadow:0 0 0 1px light-dark(transparent,rgb(255 255 255 / 6.5%)),0 1px 3px light-dark(transparent,rgb(0 0 0 / 10%)),0 1px 2px -1px light-dark(transparent,rgb(0 0 0 / 10%))}
 `
 
-// Native assistant Markdown renders bold emphasis as <strong>. Give only prose emphasis and inline
-// code the brand text color; leave headings, ordinary text, code fences and syntax highlighting alone.
+// Only prose emphasis and inline code use the brand text colour.
 export const brandCss = `
 [data-chat-flow-kind="assistant-step"] [class*="_markdown"] :where(p, li, td) :is(strong, :not(pre) > code):not(pre *){color:${figOrangeText}}
 body{--fig-orange:${figOrange};--fig-orange-hover:light-dark(#e85a0c,#ff843f);--fig-orange-active:light-dark(#cf4e06,#e85a0c);--fig-on-orange:#14161b;--fig-control-on-orange:#fff;--fig-mark-ink:light-dark(#14161b,#f3f1ec)}
@@ -91,10 +74,11 @@ button[class*="_primary"],button[data-sending]{--dsw-alias-label-primary-foregro
 [data-chat-running] [class*="_runningIcon"]{width:20px;height:21px;contain:none;overflow:visible}
 [data-chat-running] [class*="_runningIcon"]>:not([data-fig-state-mark]){display:none!important}
 [data-fig-state-mark]{display:block;flex:none;overflow:visible;color:var(--fig-mark-ink)}
-[data-fig-state-mark] .fig-signal{fill:var(--fig-orange);transform-origin:112px 72px;animation:fig-signal-breathe 1.4s ease-in-out infinite}
-[data-fig-state-mark="waiting"] .fig-signal{animation:none}
+[data-fig-state-mark] .fig-signal{fill:var(--fig-orange)}
+[data-chat-running][data-fig-task-state="running"] [class*="_runningIcon"]{width:16px;height:16px}
+@media(prefers-reduced-motion:no-preference){[data-fig-state-mark="running"] .fig-signal{transform-origin:8px 8px;animation:fig-signal-breathe 1.4s ease-in-out infinite}}
 [data-fig-state-mark] .fig-ripple{fill:none;stroke:var(--fig-orange);stroke-width:3;transform-origin:112px 72px;animation:fig-signal-ripple 1.6s ease-out infinite}
-@keyframes fig-signal-breathe{0%,100%{transform:scale(1)}50%{transform:scale(.625)}}
+@keyframes fig-signal-breathe{0%,100%{transform:scale(.76)}50%{transform:scale(1)}}
 @keyframes fig-signal-ripple{from{transform:scale(1);opacity:1}to{transform:scale(2.125);opacity:0}}
 [data-fig-task-state="waiting"]{color:var(--dsw-alias-label-deep-diving)}
 section[data-plugin-panel]{background:var(--dsw-alias-bg-base)}
@@ -109,25 +93,29 @@ section[data-plugin-panel]{background:var(--dsw-alias-bg-base)}
 
 function stateMark(state) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  svg.setAttribute('aria-hidden', 'true'); svg.setAttribute('data-fig-state-mark', state)
+  if (state === 'running') {
+    svg.setAttribute('viewBox', '0 0 16 16')
+    svg.setAttribute('width', '16'); svg.setAttribute('height', '16')
+    svg.innerHTML = '<circle class="fig-signal" cx="8" cy="8" r="6"/>'
+    return svg
+  }
   svg.setAttribute('viewBox', '-16 -16 176 168')
   svg.setAttribute('width', '20'); svg.setAttribute('height', '21')
-  svg.setAttribute('aria-hidden', 'true'); svg.setAttribute('data-fig-state-mark', state)
   svg.innerHTML = '<path d="M0 0h112v32H0Z M0 56h32v80H0Z M0 56h84v32H0Z" fill="currentColor"/>'
-    + (state === 'waiting' ? '<circle class="fig-ripple" cx="112" cy="72" r="16"/>' : '')
+    + '<circle class="fig-ripple" cx="112" cy="72" r="16"/>'
     + '<circle class="fig-signal" cx="112" cy="72" r="16"/>'
   return svg
 }
 
 export function installBrand(ctx, profile) {
   const source = '@local/dsh-fig-skin'
-  let disposeTokens = ctx.theme.overrideTokens(source, {...brandTokens, ...surfaceTokens})
+  const disposeTokens = ctx.theme.overrideTokens(source, {...brandTokens, ...surfaceTokens})
   const style = document.createElement('style'); style.textContent = brandCss; document.head.append(style)
-  // The edition is known once the Profile is read; a second call with the same source replaces the whole layer.
   let active = true, stopPill = () => {}
   void profile?.ready.then(value => {
     if (!active || value?.edition !== 'team') return
-    disposeTokens = ctx.theme.overrideTokens(source, {...brandTokens, ...surfaceTokens, ...teamDarkTokens})
-    style.textContent = brandCss + teamCss + navPillCss
+    style.textContent = brandCss + teamLightCss + navPillCss
     document.documentElement.setAttribute('data-fig-team', '')
     stopPill = installNavPill()
   })

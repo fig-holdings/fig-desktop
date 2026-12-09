@@ -11,11 +11,16 @@ export const customPluginNames = new Set(bundlePlugins.map(plugin => `@local/dsh
  * Remove this bridge when DSH exposes a bundle-list filter/controller to tab contributors.
  * @param {typeof import('react')} react
  */
-export function customPluginsTab({ createElement: h, useSyncExternalStore }, { Switch }) {
-  const selectors = [...customPluginNames].map(name => `[data-plugin-package="${name}"]`)
-  // Only hide native list cards, never package details. No DOM moves or mutation of the native store.
-  const css = selectors.map(selector => `[data-plugin-group="bundles"] ${selector}{display:none!important}`).join('')
+/** Hides these packages' cards in the 已安装 list (with Fig's own), and the list's bundle group once nothing else is in it.
+ * Only native list cards, never package details. No DOM moves or mutation of the native store. */
+export function installedHideCss(names = []) {
+  const selectors = [...customPluginNames, ...names].map(name => `[data-plugin-package="${name}"]`)
+  return selectors.map(selector => `[data-plugin-group="bundles"] ${selector}{display:none!important}`).join('')
     + `[data-plugin-group="bundles"]:not(:has([data-plugin-package]:not(${selectors.join(',')}))){display:none!important}`
+}
+
+export function customPluginsTab({ createElement: h, useSyncExternalStore }, { Switch }) {
+  const css = installedHideCss()
     + '[data-fig-custom-plugin]{display:flex;align-items:center;gap:16px;padding:18px 0;min-width:0}'
     + '[data-fig-custom-plugin] button{font:inherit;color:inherit;text-align:left;cursor:pointer}'
     + '[data-fig-custom-plugin] button:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:4px}'

@@ -47,7 +47,8 @@ export function installCloudPage(ctx, profile) {
   // Browser title.
   const productTitle = profile?.productTitle
   if (productTitle && ctx.locale) {
-    const written = new Set()
+    // fig-skin's Host half may already have put either language's name in index.html (index.js indexTitle).
+    const written = new Set([productTitle.zh?.trim(), productTitle.en?.trim()].filter(Boolean))
     const apply = () => {
       const product = productName(productTitle, ctx.locale.getSnapshot()?.active)
       if (!product) return

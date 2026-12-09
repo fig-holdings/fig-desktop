@@ -58,12 +58,16 @@ test('engines.dsh ranges: exact, alternatives, comparators, caret and prerelease
 test('a package must be a standard DSH bundle, not take Fig\'s or DSH\'s names, and admit the DSH Fig runs', async t => {
   const root = await tempDir(t, 'fig-external-check-')
   assert.deepEqual(await checkPackage(await pluginPackage(join(root, 'ok')), release), { name: '@team/console', version: '1.0.0', group: undefined, requires: {} })
+  assert.deepEqual(await checkPackage(await pluginPackage(join(root, 'titled'), { fig: { group: 'tools', groupTitle: ' 示例工具 ' } }), release),
+    { name: '@team/console', version: '1.0.0', group: 'tools', groupTitle: '示例工具', requires: {} }, 'A group names itself with fig.groupTitle')
+  assert.equal((await checkPackage(await pluginPackage(join(root, 'ungrouped'), { fig: { groupTitle: 'x' } }), release)).groupTitle, undefined)
   await assert.rejects(checkPackage(await pluginPackage(join(root, 'fig'), { name: '@local/dsh-attention' }), release), /belongs to Fig or DSH/)
   await assert.rejects(checkPackage(await pluginPackage(join(root, 'dsh'), { name: '@deepseek-ai/dsh-base' }), release), /belongs to Fig or DSH/)
   await assert.rejects(checkPackage(await pluginPackage(join(root, 'engines'), { engines: { dsh: '^0.3.0' } }), release), /excludes DSH 0\.2\.2-rc\.1/)
   await assert.rejects(checkPackage(await pluginPackage(join(root, 'noengine'), { engines: undefined }), release), /no engines\.dsh/)
   await assert.rejects(checkPackage(await pluginPackage(join(root, 'nopatch'), { dsh: {} }), release), /Not a DSH plugin bundle/)
-  await assert.rejects(checkPackage(await pluginPackage(join(root, 'with space')), release), /spaces/)
+  // A team Profile's packages sit under Application Support (QA08 2026-12-02): a path with spaces is accepted.
+  assert.equal((await checkPackage(await pluginPackage(join(root, 'with space')), release)).name, '@team/console')
 })
 
 test('a signed package verifies against the Profile\'s trusted keys only', () => {
@@ -288,6 +292,32 @@ test('a group\'s business plugin stops alone; the base layer stops the group; th
   const refused = await run([core, mismatch])
   assert.match(refused[1].reason!, /包声明的业务插件 audit 与描述文件的 tasks 不一致/)
   assert.equal(refused[0].status, 'ready', 'and only its business plugin stops')
+})
+
+test('an optional group whose base package the user switches off: the rest stays selected but says why, and comes back with it', async t => {
+  const home = await tempDir(t, 'fig-groupoff-home-'), root = await tempDir(t, 'fig-groupoff-src-')
+  const base = await pluginPackage(join(root, 'base'), { name: '@audit/workbench', version: '0.2.0', fig: { group: 'audit' } })
+  const biz = await pluginPackage(join(root, 'biz'), { name: '@audit/code', version: '0.2.0', fig: { group: 'audit', layer: 'business', plugin: 'code', requires: { '@audit/workbench': '^0.2.0' } } })
+  const entries = [{ source: { kind: 'directory' as const, path: base }, required: false, group: 'audit' },
+    { source: { kind: 'directory' as const, path: biz }, required: false, group: 'audit', plugin: 'code' }]
+  const run = () => ensureExternalPlugins({ entries, trustedKeys: [], dshHome: home, dshRelease: release, plugin: pluginRunner(home) })
+  assert.deepEqual((await run()).map(item => item.status), ['ready', 'ready'])
+
+  // Only the base package switched off on the Plugins page.
+  const manifest = await profileManifest(home)
+  manifest.dsh.profile.bundles = manifest.dsh.profile.bundles.filter((name: string) => name !== '@audit/workbench')
+  await writeFile(join(home, 'profiles/web/package.json'), JSON.stringify(manifest))
+  const off = await run()
+  assert.deepEqual(off.map(item => item.status), ['off', 'off'])
+  assert.equal(off[0].reason, undefined, 'The base package was switched off by the user: nothing to explain')
+  assert.match(off[1].reason!, /^插件组 audit 的基础层 @audit\/workbench 已关闭，此插件无法工作；在插件页重新打开它即可恢复 \/ @audit\/workbench, the base layer/)
+  assert.ok((await profileManifest(home)).dsh.profile.bundles.includes('@audit/code'), 'The user\'s choice for the rest is kept')
+
+  // Switched on again: the whole group is ready.
+  const on = await profileManifest(home)
+  on.dsh.profile.bundles.push('@audit/workbench')
+  await writeFile(join(home, 'profiles/web/package.json'), JSON.stringify(on))
+  assert.deepEqual((await run()).map(item => [item.status, item.reason ?? null]), [['ready', null], ['ready', null]])
 })
 
 test('a package whose dependency is removed for its own unmet requirement is removed too, whatever the order', async t => {

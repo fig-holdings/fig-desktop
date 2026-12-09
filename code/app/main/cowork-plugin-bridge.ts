@@ -1,6 +1,6 @@
 import { timingSafeEqual } from 'node:crypto'
 import { createServer } from 'node:http'
-import type { AddressInfo } from 'node:net'
+import { listenLoopback } from './loopback-server'
 import { errorText } from '../../harness/shared/log'
 import { CoworkAuthorizationExpired, type TeamAuthorization, type TeamRequestProof } from './cowork-session'
 
@@ -13,7 +13,6 @@ export async function startCoworkPluginBridge(capability: string, signal: AbortS
   managed?: { job(plugin: string, action: string): Promise<{ expiresAt: string }>, confirm(action: unknown, target: unknown, signal: AbortSignal): Promise<boolean> },
   /** Why a request failed with 503, so the Host's 「暂时连不上 Cowork」 can be traced (L4-3). Codes only, no headers or bodies. */
   log?: (line: string) => void) {
-  signal.throwIfAborted()
   const expected = Buffer.from(`Bearer ${capability}`)
   const server = createServer(async (req, res) => {
     const token = Buffer.from(req.headers.authorization ?? '')
@@ -55,16 +54,5 @@ export async function startCoworkPluginBridge(capability: string, signal: AbortS
     }
   })
   server.requestTimeout = 5000
-  const close = () => {
-    signal.removeEventListener('abort', close)
-    server.close()
-    server.closeAllConnections()
-  }
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', () => { server.off('error', reject); resolve() })
-  })
-  signal.addEventListener('abort', close, { once: true })
-  if (signal.aborted) { close(); signal.throwIfAborted() }
-  return { port: (server.address() as AddressInfo).port, close }
+  return listenLoopback(server, signal)
 }

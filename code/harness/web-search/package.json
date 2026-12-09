@@ -2,7 +2,7 @@
   "name": "@local/dsh-web-search",
   "version": "0.1.0",
   "private": true,
-  "description": "Search with the current model or a separately configured Brave Search account.",
+  "description": "Search with the current model or DeepSeek Search.",
   "type": "module",
   "exports": {
     ".": "./index.js",

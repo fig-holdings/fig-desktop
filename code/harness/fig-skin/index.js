@@ -5,7 +5,9 @@ import { dshHome } from '../shared/dsh-plugin.js'
 import { pageRoute, registerPageRoute } from '../shared/http.js'
 import { overlapOf } from './plugin-overlaps.js'
 import { readJsonFile, writeRecord } from '../shared/atomic-json.ts'
-import { profileShellDefaults } from '../shared/profile-contract.ts'
+import { productIcon, profileShellDefaults } from '../shared/profile-contract.ts'
+import { uiText } from '../shared/ui-text.ts'
+import { coworkSessionHeader, teamModels } from '../shared/team-models.ts'
 
 // Fig Desktop's skin, Host half: the folders and runtime facts its Runtime settings section shows, and which
 // installed plugins duplicate a Fig feature. Config, written by Fig's main process at each start:
@@ -72,6 +74,67 @@ export async function claimDefaultWorkspace(registry, startup, logger) {
   }
 }
 
+/**
+ * index.html with DSH's static `<title>DeepSeek Harness</title>` replaced by the Profile's product name, so the browser tab
+ * reads it from the first paint, before the page script runs (Fig Cowork NOTICE 2026-12-03, QA21). The language is the
+ * interface language the Host knows (ui-text.ts), the other one when that is missing; client-cloud.js then follows the
+ * page's own language. Unchanged without a product name or when DSH changes its markup.
+ * @param {string} html @param {{ zh?: string, en?: string } | undefined} productTitle
+ */
+export function indexTitle(html, productTitle) {
+  const zh = productTitle?.zh?.trim(), en = productTitle?.en?.trim()
+  const name = uiText(zh || en || '', en || zh || '')
+  if (!name) return html
+  const escaped = name.replace(/[&<>"]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[char])
+  return html.replace('<title>DeepSeek Harness</title>', () => `<title>${escaped}</title>`)
+}
+
+// DSH 0.2.2-rc.5's icon links in index.html (dsh-web-frontend/dist). Local adaptation: recheck on a DSH upgrade
+// (tests/cloud-page.test.mjs reads the pinned release's file).
+const dshIcons = {
+  dark: '<link rel="icon" type="image/svg+xml" href="./favicon-dark.svg" media="(prefers-color-scheme: dark)" />',
+  light: '<link rel="icon" type="image/svg+xml" href="./favicon.svg" media="(prefers-color-scheme: light)" />',
+  touch: '<link rel="apple-touch-icon" href="./apple-touch-icon.png" />'
+}
+
+/**
+ * index.html with DSH's tab icons replaced by the Profile's product icon (Fig Cowork NOTICE 2026-12-07): the light and
+ * dark icons by `svg` and `svgDark` (each falling back to the other, then to `png`), the apple-touch-icon by `png`.
+ * A part the Profile does not give, or markup DSH has changed, stays DSH's.
+ * @param {string} html @param {import('../shared/profile-contract.ts').ProductIcon | undefined} icon
+ */
+export function indexIcon(html, icon) {
+  const valid = productIcon(icon)
+  if (!valid) return html
+  const link = (uri, media) => `<link rel="icon" type="${uri.startsWith('data:image/png') ? 'image/png' : 'image/svg+xml'}" href="${uri}" media="${media}" />`
+  const light = valid.svg ?? valid.svgDark ?? valid.png, dark = valid.svgDark ?? valid.svg ?? valid.png
+  let next = html
+  if (light) next = next.replace(dshIcons.light, () => link(light, '(prefers-color-scheme: light)'))
+  if (dark) next = next.replace(dshIcons.dark, () => link(dark, '(prefers-color-scheme: dark)'))
+  if (valid.png) next = next.replace(dshIcons.touch, () => `<link rel="apple-touch-icon" href="${valid.png}" />`)
+  return next
+}
+
+/** The model routes the product names in the cloud: its organization routes and `cloudProviders` (Cowork's wrapper). */
+export function cloudModelRoutes(value) {
+  const settings = teamModels(value)
+  return new Set([...settings.organizationProviders, ...settings.cloudProviders ?? []])
+}
+
+/**
+ * In the cloud the Cowork routes are llm-pi-ai rows the product writes; pi-ai's session id goes on each of their calls,
+ * whatever the protocol (#346). On the desktop provider-cowork adds it.
+ * @param {any} ctx @param {any} profile
+ */
+export function cloudSessionHeaders(ctx, profile) {
+  if (profile?.host !== 'cloud') return
+  const routes = cloudModelRoutes(profile.teamModels)
+  if (routes.size) ctx.on('llm-pi-ai/request-headers', (request, headers, next) => {
+    if (routes.has(request?.provider)) coworkSessionHeader(request, headers)
+    return next()
+  })
+}
+
 /** @param {any} ctx @param {{ startupDirectory?: string, previousDshHome?: string, skillDirectory?: string, profile?: any }} [config] */
 export function apply(ctx, config = {}) {
   const home = dshHome()
@@ -86,6 +149,14 @@ export function apply(ctx, config = {}) {
   const startup = absolute(config?.startupDirectory)
   if (startup) ctx.inject(['workspaceRegistry'], scope => { void claimDefaultWorkspace(scope.workspaceRegistry, startup, ctx.logger) })
   registerPageRoute(ctx, prefix, 'fig-skin: route', (connection, req, res) => route(connection, req, res, services))
+  const { productTitle, productIcon: icon } = services.profile
+  // The cloud page only, as client-cloud.js retitles it there.
+  if ((productTitle || icon) && services.profile.host === 'cloud') {
+    ctx.inject(['webServer'], scope => { scope.effect(() => scope.webServer.tapIndex(html => indexIcon(indexTitle(html, productTitle), icon))) })
+  }
+  cloudSessionHeaders(ctx, services.profile)
+  // The Profile for server-side packages that the product's config does not reach in the cloud (fig-web-search).
+  ctx.provide('figProfileState', Object.freeze(services.profile))
 }
 
 /** POST /fig-skin/<endpoint> for the page plugin. */

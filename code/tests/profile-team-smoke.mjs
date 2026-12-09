@@ -206,7 +206,7 @@ try {
       .map(element => element && getComputedStyle(element).color))
     assert.deepEqual(orangeText, theme === 'dark' ? ['rgb(255, 138, 76)', 'rgb(255, 138, 76)'] : ['rgb(182, 64, 0)', 'rgb(182, 64, 0)'], theme + ' orange text')
     checks.push({ theme, orangeText })
-    // Team dark is OpenLLM's two layers; team light matches the personal edition.
+    // Team and personal share the surface palette.
     const surfaces = await panel.evaluate(node => {
       const read = name => getComputedStyle(node).getPropertyValue(name).trim().toLowerCase()
       const card = node.querySelector('.fig-ui-card'), cardStyle = card && getComputedStyle(card)
@@ -215,20 +215,20 @@ try {
         pageBackground: getComputedStyle(node).backgroundColor, cardBackground: cardStyle?.backgroundColor, cardBorder: cardStyle?.borderTopColor, cardShadow: cardStyle?.boxShadow }
     })
     checks.push({ theme, surfaces })
-    // The team sidebar's current item is one pill: #303035 in dark, the hover grey in light.
+    // The team sidebar's current item is one pill in the current theme’s hover colour.
     const pill = await page.evaluate(() => {
       const element = document.querySelector('[data-fig-nav-pill]'), active = document.querySelector('[data-fig-nav-pill-host] > [class*="_panelEntryActive"]')
       const a = element?.getBoundingClientRect(), b = active?.getBoundingClientRect()
       return { hidden: element?.hidden, color: element && getComputedStyle(element).backgroundColor, entry: active && getComputedStyle(active).backgroundColor,
         aligned: Boolean(a && b && Math.abs(a.left - b.left) < 1 && Math.abs(a.top - b.top) < 1 && Math.abs(a.width - b.width) < 1 && Math.abs(a.height - b.height) < 1) }
     })
-    assert.deepEqual(pill, { hidden: false, color: theme === 'dark' ? 'rgb(48, 48, 53)' : 'rgba(38, 49, 72, 0.06)', entry: 'rgba(0, 0, 0, 0)', aligned: true }, theme + ' nav pill')
+    assert.deepEqual(pill, { hidden: false, color: theme === 'dark' ? 'rgba(255, 255, 255, 0.08)' : 'rgba(38, 49, 72, 0.06)', entry: 'rgba(0, 0, 0, 0)', aligned: true }, theme + ' nav pill')
     checks.push({ theme, pill })
     if (theme === 'dark') {
-      assert.deepEqual([surfaces.base, surfaces.sidebar, surfaces.input, surfaces.selector], ['#010101', '#09090b', '#18181b', '#2c2c2e'], 'team dark surfaces')
-      assert.equal(surfaces.cardBackground, 'rgb(9, 9, 11)', 'Fig cards take the sidebar fill')
-      assert.equal(surfaces.cardBorder, 'rgba(0, 0, 0, 0)', 'Fig cards drop their border in team dark')
-      assert.match(surfaces.cardShadow ?? '', /rgba\(255, 255, 255, 0\.06[5-7]\) 0px 0px 0px 1px/, 'Fig cards take the 6.5% ring')
+      assert.equal(surfaces.pageBackground, 'rgb(21, 21, 23)')
+      assert.equal(surfaces.cardBackground, 'rgb(27, 27, 28)')
+      assert.equal(surfaces.cardBorder, 'rgba(255, 255, 255, 0.12)')
+      assert.equal(surfaces.cardShadow, 'none')
     } else {
       assert.equal(surfaces.base, '#f5f6f7', 'team light page')
       assert.equal(surfaces.cardBackground, 'rgb(255, 255, 255)', 'team light cards')

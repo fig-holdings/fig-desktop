@@ -11,3 +11,19 @@
 # DSH enables this row only for its own desktop profile by default.
 - id: ui-sidebar-browser
   disabled: false
+# DeepSeek sometimes streams a tool call whose arguments are not valid JSON (MALFORMED_RESPONSE). DSH ends the turn on
+# it unless the provider's retry policy names it, and the session shows "本轮运行失败". Re-running the step is safe: no
+# tool ran with the broken arguments. DSH's defaults are kept (five retries, its backoff) and that one code added.
+# Seen in the code audit's G2 runs, 2026-12-07: lead, investigators and verifiers alike.
+- id: llm-deepseek
+  config:
+    retryPolicy:
+      mode: normal
+      maxRetries: 5
+      retryableCodes: [EMPTY_RESPONSE, RATE_LIMIT, SERVER, TIMEOUT, TRANSPORT, MALFORMED_RESPONSE]
+- id: llm-deepseek-account
+  config:
+    retryPolicy:
+      mode: normal
+      maxRetries: 5
+      retryableCodes: [EMPTY_RESPONSE, RATE_LIMIT, SERVER, TIMEOUT, TRANSPORT, MALFORMED_RESPONSE]

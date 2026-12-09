@@ -62,6 +62,8 @@ function preferenceRows(ctx) {
   const svg = name => document.getElementById('dsw-icon-' + name)
     ? `<svg width="16" height="16" aria-hidden="true"><use href="#dsw-icon-${name}"></use></svg>`
     : ''
+  // DSH's sprite has no check icon (0.2.2-rc.5), so the selected choice's mark is drawn here (QA03).
+  const checkMark = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'
   const groups = () => [
     { id: 'theme', label: t('more-menu.appearance'), icon: 'light-outline-medium', current: ctx.theme.getTheme().preference,
       choose: id => ctx.theme.setTheme(id),
@@ -112,7 +114,7 @@ function preferenceRows(ctx) {
       button.setAttribute('aria-checked', String(id === group.current))
       const glyph = group.id === 'locale' ? languageIconMarkup(id) : icon ? svg(icon) : ''
       button.innerHTML = (glyph ? `<span aria-hidden="true" class="${iconClass}">${glyph}</span>` : '') + `<span class="${labelClass}"></span>`
-        + `<span aria-hidden="true" style="margin-left:auto;display:flex;padding-left:16px;color:var(--dsw-alias-state-business-primary);visibility:${id === group.current ? 'visible' : 'hidden'}">${svg('check-outline-medium')}</span>`
+        + `<span aria-hidden="true" style="margin-left:auto;display:flex;padding-left:16px;color:var(--dsw-alias-state-business-primary);visibility:${id === group.current ? 'visible' : 'hidden'}">${checkMark}</span>`
       button.children[glyph ? 1 : 0].textContent = label
       button.addEventListener('pointerdown', event => { event.preventDefault(); group.choose(id); closeFlyout() })
       button.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); group.choose(id); closeFlyout() } })

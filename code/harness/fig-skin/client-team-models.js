@@ -1,5 +1,5 @@
 import { t } from './client-locale.js'
-import { modelSource, teamModels } from '../shared/team-models.ts'
+import { coworkRoutes, modelSource, teamModels } from '../shared/team-models.ts'
 import { watchPage } from '../shared/page-observer.js'
 
 // The composer keeps DSH's own model picker in both editions: its two levels (模型 ›, 推理等级 ›), search and reasoning
@@ -9,7 +9,7 @@ import { watchPage } from '../shared/page-observer.js'
 //   yellow; subscription = a card, green; API key = a key, blue. The personal edition shows the last two (user
 //   2026-11-24). DSH's own DeepSeek account has none.
 // - Team only: the directory snapshot is projected — organization groups first, named 「<vendor> 组织」, the default
-//   organization model badged 默认 — and a selection outside policy is refused at the directory (the composer and
+//   organization model badged 默认; Fig Cowork's two routes shown as one 「Fig Cowork · 组织提供」 group — and a selection outside policy is refused at the directory (the composer and
 //   /model share it). While personal models are closed, the subscription and API groups are greyed with the reason.
 // DSH's orderModelProviders always puts deepseek-official first; organization groups are moved ahead of it with CSS
 // `order` (visual only: arrow keys keep DSH's order).
@@ -36,9 +36,13 @@ export const sourceCss = Object.entries(sourceGlyph).map(([type, d]) =>
 [data-fig-model-trigger]::before,[data-fig-model-heading]::before{content:'';flex:none;width:14px;height:14px;background:var(--fig-model-source);-webkit-mask:var(--fig-model-glyph) center/contain no-repeat;mask:var(--fig-model-glyph) center/contain no-repeat}
 [role="menu"]:has(>[role="group"][data-fig-model-source="organization"]){display:flex;flex-direction:column}
 [role="menu"]>[role="group"][data-fig-model-source="organization"]{order:-1}
+[data-fig-model-continued]>:is([data-menu-group-heading],[data-menu-group-start]){display:none}
 [data-fig-model-blocked] [role="menuitemradio"]{opacity:.45;pointer-events:none}
 [data-fig-model-blocked]>[data-fig-model-heading]::after{content:attr(data-fig-model-blocked);margin-inline-start:auto;font-size:11px;font-weight:400;color:var(--dsw-alias-label-secondary)}
 html[data-fig-host="cloud"] [class$="_addActions"]:has(>[class$="_addButton"]){display:none}
+html[data-fig-host="cloud"] li:has([data-fig-locked-provider]) :is([class$="_rowActions"],[class$="_editor"]){display:none}
+[data-fig-locked-provider]{display:flex;flex-direction:column;gap:4px;margin-top:6px;font-size:12px;color:var(--dsw-alias-label-secondary)}
+[data-fig-locked-provider] ul{display:flex;flex-wrap:wrap;gap:4px 12px;margin:0;padding:0;list-style:none;color:var(--dsw-alias-label-primary)}
 `
 
 // Cloud workbench (Profile `host: cloud`): the egress lets out only the product's model proxy, so a provider the Profile
@@ -52,8 +56,15 @@ export function cloudDirect(provider, settings) {
   return !settings.organizationProviders.includes(provider) && !settings.cloudProviders.includes(provider)
 }
 
+/** Whether the cloud Models settings card of `provider` is the product's, read-only (QA07 2026-12-02). */
+export function lockedProvider(provider, settings) {
+  return !!settings && (settings.organizationProviders.includes(provider) || !!settings.cloudProviders?.includes(provider))
+}
+
 /** Organization groups first, each named 「<vendor> 组织」; the default organization model badged 默认; a platform model
- * that has a namesake among the tenant's own organization APIs badged 计入额度 (it uses team quota; §4.9). */
+ * that has a namesake among the tenant's own organization APIs badged 计入额度 (it uses team quota; §4.9).
+ * Fig Cowork's two routes come first, next to each other, under their own name (it already says 组织提供); `mark` then
+ * shows them as one group (QA35). */
 export function projectTeamGroups(groups, settings, organizationName = name => `${name} ${t('team-models.organizationSuffix')}`,
   text = { default: t('team-models.default'), quota: t('team-models.usesQuota') }) {
   const organization = settings?.organizationProviders ?? []
@@ -61,16 +72,29 @@ export function projectTeamGroups(groups, settings, organizationName = name => `
   const isOrganization = group => organization.includes(group.id)
   const tenantNames = new Set(groups.filter(group => isOrganization(group) && !platform.has(group.id)).flatMap(group => group.models.map(model => model.name)))
   const choice = settings?.defaultModel
-  const rename = group => !isOrganization(group) ? group : { ...group, name: organizationName(group.name), models: group.models.map(model => {
+  const rename = group => !isOrganization(group) ? group : { ...group, name: coworkRoutes.includes(group.id) ? group.name : organizationName(group.name), models: group.models.map(model => {
     const notes = [...choice?.provider === group.id && choice.model === model.id ? [text.default] : [],
       ...platform.has(group.id) && tenantNames.has(model.name) ? [text.quota] : []]
     return notes.length && !model.badge ? { ...model, badge: { text: notes.join(' · '), tone: 'info' } } : model
   }) }
-  return [...groups.filter(isOrganization), ...groups.filter(group => !isOrganization(group))].map(rename)
+  const cowork = coworkRoutes.flatMap(id => groups.filter(group => group.id === id && isOrganization(group)))
+  return [...cowork, ...groups.filter(group => isOrganization(group) && !cowork.includes(group)), ...groups.filter(group => !isOrganization(group))].map(rename)
+}
+
+/** The groups of one menu that continue the group before them: adjacent, under the same heading, which is one of
+ * `names` (Fig Cowork's routes). DSH keys a selection by its group's provider, so the two stay two groups in its data; the
+ * later one only loses its heading. Works for the composer picker and the /model popup alike (neither marks rows the same
+ * way, both use DSH's MenuGroup). @param {Element[]} sections @param {Set<string>} names */
+export function continuedGroups(sections, names) {
+  const heading = section => section.querySelector(':scope > [data-menu-group-heading]')?.textContent?.trim() ?? ''
+  return sections.filter((section, index) => {
+    const previous = sections[index - 1]
+    return !!previous && previous.nextElementSibling === section && names.has(heading(section)) && heading(previous) === heading(section)
+  })
 }
 
 /** Team policy at the directory, the snapshot projection, the source icons and the greyed groups. */
-export function installTeamModels(ctx, profile) {
+export function installTeamModels(ctx, profile, react) {
   const sessions = new Map()
   const listeners = new Set()
   let revision = 0
@@ -115,6 +139,8 @@ export function installTeamModels(ctx, profile) {
   // DSH wraps every model name (trigger, root menu, rows) in <span data-provider-id data-model-id>. The trigger's gets the
   // source icon and its hover text; each MenuGroup in the model pane takes the source of its rows.
   let currentSession = () => undefined
+  // The names Fig Cowork's routes have in the latest projection, for `continuedGroups`.
+  let coworkNames = new Set()
   const triggerSelector = '[data-provider-id]'
   function mark() {
     for (const span of document.querySelectorAll(triggerSelector)) {
@@ -137,9 +163,12 @@ export function installTeamModels(ctx, profile) {
       if (blocked && group.getAttribute('data-fig-model-blocked') !== blocked) group.setAttribute('data-fig-model-blocked', blocked)
       else if (!blocked && group.hasAttribute('data-fig-model-blocked')) group.removeAttribute('data-fig-model-blocked')
     }
+    const continued = new Set(coworkNames.size ? continuedGroups([...document.querySelectorAll('[data-menu-group]')], coworkNames) : [])
+    for (const section of continued) if (!section.hasAttribute('data-fig-model-continued')) section.setAttribute('data-fig-model-continued', '')
+    for (const section of document.querySelectorAll('[data-fig-model-continued]')) if (!continued.has(section)) section.removeAttribute('data-fig-model-continued')
   }
 
-  let active = true, dispose, stopPolicy, stopHeadings, stopMarks
+  let active = true, dispose, stopPolicy, stopHeadings, stopMarks, stopCards
   const style = document.createElement('style')
   style.textContent = sourceCss
   document.head.append(style)
@@ -154,6 +183,7 @@ export function installTeamModels(ctx, profile) {
       }))
     })
     changed()
+    if (team && cloud && react) stopCards = lockProviderCards(ctx, react, provider => lockedProvider(provider, settings()))
     stopHeadings = watchPage({ name: 'model source', childList: true, attributes: ['data-provider-id'], run: mark })
     const unsubscribe = subscribe(mark)
     const stopLocale = ctx.locale.subscribe?.(mark)
@@ -175,6 +205,7 @@ export function installTeamModels(ctx, profile) {
           const locale = ctx.locale?.getSnapshot?.().active
           if (snapshot !== seen || locale !== seenLocale) {
             seen = snapshot; seenLocale = locale; projected = { ...snapshot, groups: projectTeamGroups(snapshot.groups, settings()) }
+            coworkNames = new Set(projected.groups.filter(group => coworkRoutes.includes(group.id)).map(group => group.name))
           }
           return projected
         }
@@ -197,5 +228,39 @@ export function installTeamModels(ctx, profile) {
       })
     })
   })
-  return () => { active = false; void stopPolicy?.dispose(); stopHeadings?.(); stopMarks?.(); void dispose?.dispose(); style.remove() }
+  return () => { active = false; void stopPolicy?.dispose(); stopHeadings?.(); stopMarks?.(); stopCards?.(); void dispose?.dispose(); style.remove() }
+}
+
+// Cloud Models settings (QA07 2026-12-02): DSH's card for a product route opens its own editor, whose 获取可用模型 probes the
+// proxy without the route's key (401) and whose fields a member must not change. Through DSH's provider-card slot (keyed by
+// settings namespace; every pi-ai route is `llm-pi-ai`) the card of a route the Profile names gets a note and its models from
+// the Host catalog; the CSS above then hides that card's 编辑／删除 and its setup editor. DSH 0.2.2-rc.5 has no read-only flag
+// per provider.
+function lockProviderCards(ctx, react, locked) {
+  const { createElement: h, useEffect, useState } = react
+  // The Host catalog (dsh-api-session-controller's modelCatalog), as DSH's model picker loads it.
+  let catalog
+  const injected = ctx.inject(['remote', 'remote.session'], scope => {
+    catalog = () => scope.remote.session.modelCatalog()
+    scope.effect(() => () => { catalog = undefined })
+  })
+  function LockedProvider({ provider }) {
+    const id = provider?.provider
+    const [models, setModels] = useState(/** @type {string[] | undefined} */ (undefined))
+    useEffect(() => {
+      if (!locked(id)) return
+      let live = true
+      void Promise.resolve(catalog?.()).then(response => {
+        const group = response?.ok ? response.value.groups.find(item => item.id === id) : undefined
+        if (live) setModels(group ? group.models.map(model => model.name ?? model.id) : [])
+      }).catch(() => { if (live) setModels([]) })
+      return () => { live = false }
+    }, [id])
+    if (!locked(id)) return null
+    return h('div', { 'data-fig-locked-provider': id }, h('span', null, t('team-models.lockedProvider')),
+      models?.length ? h('ul', null, models.map(name => h('li', { key: name }, name))) : null)
+  }
+  const remove = ctx.slots.inject('settings.models.provider-card', () => ctx.slots.register(
+    { name: 'settings.models.provider-card', key: 'llm-pi-ai' }, LockedProvider))
+  return () => { remove?.(); void injected.dispose() }
 }

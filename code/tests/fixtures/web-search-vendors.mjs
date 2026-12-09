@@ -9,15 +9,10 @@ export function apply(ctx) {
       return Response.json({ data: [{ id: 'grok-4.7' }, { id: 'gpt-6.1-sol' }] })
     }
     const source = { url: 'https://example.org' + dest.pathname, title: dest.hostname }
-    if (dest.hostname === 'api.search.brave.com') {
-      assert.equal(headers.get('x-subscription-token'), 'fig-synthetic-brave-key')
-      assert.equal(headers.get('authorization'), null)
-      return Response.json({ web: { results: [source] } })
-    }
     if (dest.pathname.endsWith('/messages')) {
       assert.equal(dest.origin, 'http://127.0.0.1:1')
       assert.equal(headers.get('x-api-key'), 'fig-smoke-catalog-only')
-      assert.equal(JSON.parse(options.body).model, 'deepseek-flash')
+      assert.equal(JSON.parse(options.body).model, dest.pathname.startsWith('/fixed/') ? 'deepseek-v4-flash' : 'deepseek-flash')
       return Response.json({ content: [{ type: 'web_search_tool_result', content: [{ ...source, type: 'web_search_result' }] }] })
     }
     if (dest.pathname.endsWith('/responses')) {

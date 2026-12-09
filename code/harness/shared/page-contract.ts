@@ -49,6 +49,8 @@ export const pageAttributes = {
   /** fig-skin: team plugins' sections in the settings dialog's list, and the first of them carrying the label. */
   settingsGroup: 'data-fig-settings-group',
   settingsGroupFirst: 'data-fig-settings-group-first',
+  /** A settings section the cloud team workbench does not list (client-settings.js cloudTeamHiddenSections). */
+  settingsHidden: 'data-fig-settings-hidden',
   /** fig-skin: the settings gear at the sidebar foot. */
   sidebarSettings: 'data-fig-sidebar-settings',
   /** fig-skin: the Cowork account button in the team settings launcher. */

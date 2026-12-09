@@ -1,0 +1,3 @@
+- insert:
+    - id: fig-cowork-provider
+      name: ./index.js

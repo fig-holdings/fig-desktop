@@ -1,6 +1,6 @@
 {
   "name": "fig-desktop",
-  "version": "0.1.121",
+  "version": "0.1.132",
   "private": true,
   "description": "Fig Desktop — a macOS desktop home for DeepSeek Harness",
   "type": "module",
@@ -16,6 +16,7 @@
     "licenses:prepare": "node scripts/third-party-licenses.mjs --prepare",
     "test:desktop:licenses": "npm run build && node tests/third-party-licenses-smoke.mjs",
     "test:desktop:workbench-recovery": "npm run build && node tests/workbench-recovery-smoke.mjs",
+    "test:desktop:deepseek-retry": "npm run build && node tests/deepseek-retry-smoke.mjs",
     "test:desktop:workbench-jobs": "npm run build && node tests/workbench-jobs-smoke.mjs",
     "test:desktop:workbench-actions": "npm run build && node tests/workbench-agent-actions-smoke.mjs",
     "test:desktop:workbench-extension": "npm run build && node tests/workbench-extension-smoke.mjs",
@@ -34,6 +35,7 @@
     "test:desktop:activity-layout": "npm run build && node tests/activity-layout-smoke.mjs",
     "test:desktop:session-menu": "npm run build && node tests/session-menu-smoke.mjs",
     "test:desktop:schedule-note": "npm run build && node tests/schedule-note-smoke.mjs",
+    "test:desktop:cowork-models": "npm run build && node --import tsx tests/cowork-models-smoke.mjs",
     "test:desktop:rightbar-header": "npm run build && node tests/rightbar-header-smoke.mjs",
     "test:desktop:workbench-align": "npm run build && node tests/workbench-align-smoke.mjs",
     "test:desktop:workbench-ci": "npm run build && node tests/workbench-ci-smoke.mjs",

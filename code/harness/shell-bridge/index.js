@@ -116,6 +116,8 @@ export function apply(ctx, config = {}) {
     ...profile?.edition === 'team' ? { teamModels: teamModels(config.teamModels) } : {},
     ...profile?.edition === 'team' && bootstrap && process.platform === 'darwin' ? { openCachedFile: cachedFileOpener(dshHome()) } : {},
     ...profile?.edition === 'team' && bootstrap?.teamPort ? { coworkTeam: coworkTeamCapability(bootstrap.teamPort, bootstrap.teamCapability, bootstrap.managedCowork) } : {},
+    // The organization models' forwarder in main (Fig Cowork Desktop contract §8), for harness/provider-cowork's routes.
+    ...profile?.edition === 'team' && bootstrap?.modelPort ? { coworkModels: Object.freeze({ baseUrl: `http://127.0.0.1:${bootstrap.modelPort}/model/v1`, apiKey: bootstrap.modelKey }) } : {},
     ...origin && process.platform === 'darwin' ? { openExternal: externalOpener(origin) } : {}
   })
   if (!bootstrap) return

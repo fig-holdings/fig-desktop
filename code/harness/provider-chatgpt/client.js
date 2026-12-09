@@ -134,6 +134,8 @@ window.__ModuleLoader__.load({
           title: t('main.notSignedInToChatgpt'),
           description: value.error ?? t('main.signInWithYourChatgpt')
         }, h('button', { type: 'button', style: button, disabled: busy || value.signingIn, onClick: signIn }, t('main.signInWithChatgpt'))),
+        // QA19: a team Profile has its own DSH home, so a personal-edition sign-in does not carry over.
+        document.documentElement.hasAttribute('data-fig-team') && h('div', { 'data-fig-chatgpt-team-note': '', style: { ...note, paddingTop: 8 } }, t('main.teamSignsInSeparately')),
         signInPending, usage)
 
       return h('div', null, heading,

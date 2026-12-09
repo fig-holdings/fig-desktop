@@ -27,6 +27,9 @@ const bundled = [...locale, 'bundle.patch.yml']
 export const figPlugins: readonly FigPlugin[] = [
   { name: 'provider-grok', id: 'fig-grok-provider', assets: [...page, ...bundled], entries: ['index'], bundle: true },
   { name: 'provider-chatgpt', id: 'fig-chatgpt-provider', assets: [...page, ...bundled], entries: ['index'], bundle: true },
+  // The team edition's organization models (Fig Cowork Desktop contract §8): part of Fig, active only when main runs its
+  // model forwarder for a team Profile.
+  { name: 'provider-cowork', id: 'fig-cowork-provider', assets: host, entries: ['index'], bundle: false },
   { name: 'web-search', id: 'fig-web-search', assets: [...page, ...bundled], entries: ['index'], bundle: true },
   { name: 'fig-skin', id: 'fig-skin', assets: page, entries: ['index'], bundle: false },
   // The shell's channel: bootstrap.js is run by main around DSH, not loaded by it.

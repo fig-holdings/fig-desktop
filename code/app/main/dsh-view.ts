@@ -28,6 +28,8 @@ interface DshViewHost {
   pluginFailure(lines: string[], stillCurrent: () => boolean): void;
   /** The workbench opened without these entries (DSH 0.2.2-rc.2 and later warn instead of stopping). */
   pluginsInactive(entries: string[], stillCurrent: () => boolean): void;
+  /** A plugin sent the page to the web gateway's sign-in (/auth/login), which the local DSH does not serve. */
+  signInAgain(): void;
 }
 
 // Ordinary links and the Browser sidebar's "Open in system browser" may be HTTP(S), including loopback dev
@@ -185,7 +187,12 @@ export class DshView {
     current.webContents.on('will-navigate', (event, target) => {
       if (requestDirectory(target)) { event.preventDefault(); return }
       try {
-        if (new URL(target).origin === origin) return
+        const parsed = new URL(target)
+        if (parsed.origin === origin) {
+          // Cowork plugins' "Sign in again" goes to the web gateway's /auth/login; here it would leave a blank window (U6 12-06).
+          if (parsed.pathname === '/auth/login') { event.preventDefault(); this.host.signInAgain() }
+          return
+        }
       } catch { /* Non-URL navigation is rejected below. */ }
       event.preventDefault()
       openExternal(target)

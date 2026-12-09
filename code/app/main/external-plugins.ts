@@ -76,20 +76,21 @@ export interface PackageInfo {
   /** The business plugin it belongs to; absent for the base layer. */
   plugin?: string
   pluginTitle?: string
+  /** The group's display name (`fig.groupTitle`), from any of its packages. */
+  groupTitle?: string
   requires: Record<string, string>
 }
 
 /** A package's group membership: a package that names a plugin without a layer is in the business layer. */
-function membershipOf(manifest: any): { group?: string, layer: unknown, plugin: unknown, title: string } {
+function membershipOf(manifest: any): { group?: string, layer: unknown, plugin: unknown, title: string, groupTitle: string } {
   const membership = manifest?.fig ?? manifest?.figCowork
   return { group: typeof membership?.group === 'string' ? membership.group : undefined,
     layer: membership?.layer ?? (membership?.plugin === undefined ? 'base' : 'business'), plugin: membership?.plugin,
-    title: typeof membership?.pluginTitle === 'string' ? membership.pluginTitle.trim().slice(0, 64) : '' }
+    title: typeof membership?.pluginTitle === 'string' ? membership.pluginTitle.trim().slice(0, 64) : '',
+    groupTitle: typeof membership?.groupTitle === 'string' ? membership.groupTitle.trim().slice(0, 64) : '' }
 }
 
 export async function checkPackage(folder: string, dshRelease: string, { fig = false } = {}): Promise<PackageInfo> {
-  // DSH's package handling trips on spaces in a linked path (bundles.ts places Fig's own packages for the same reason).
-  if (/\s/.test(folder)) throw new Error(reason('插件目录路径不能包含空格', 'The plugin folder path must not contain spaces'))
   const manifest = await readJsonFile(join(folder, 'package.json'))
   if (!manifest) throw new Error(reason('缺少可读的 package.json', 'No readable package.json'))
   const { name, version } = manifest
@@ -105,7 +106,7 @@ export async function checkPackage(folder: string, dshRelease: string, { fig = f
   if (fits === undefined) throw new Error(reason(`无法识别 engines.dsh 范围「${range}」`, `Unreadable engines.dsh range "${range}"`))
   if (!fits) throw new CheckFailure(reason(`engines.dsh「${range}」不包含 Fig 使用的 DSH ${dshRelease}`, `engines.dsh "${range}" excludes DSH ${dshRelease}, which Fig runs`), 'engines_mismatch')
   const membership = manifest.fig ?? manifest.figCowork
-  const { group, layer, plugin: named, title } = membershipOf(manifest)
+  const { group, layer, plugin: named, title, groupTitle } = membershipOf(manifest)
   const requires = membership?.requires && typeof membership.requires === 'object' && !Array.isArray(membership.requires)
     ? Object.fromEntries(Object.entries(membership.requires).filter(([, value]) => typeof value === 'string')) as Record<string, string> : {}
   if (group && layer !== 'base' && layer !== 'business') throw new Error(reason(`无法识别插件层「${layer}」`, `Unknown plugin layer "${layer}"`))
@@ -115,7 +116,8 @@ export async function checkPackage(folder: string, dshRelease: string, { fig = f
   if (group && layer === 'base' && named !== undefined)
     throw new Error(reason('基础能力的包不能声明 plugin', 'A base layer package cannot name a plugin'))
   const description = typeof manifest.description === 'string' ? manifest.description.trim().slice(0, 200) : ''
-  return { name, version, ...description ? { description } : {}, group, ...plugin ? { plugin, ...title ? { pluginTitle: title } : {} } : {}, requires }
+  return { name, version, ...description ? { description } : {}, group, ...group && groupTitle ? { groupTitle } : {},
+    ...plugin ? { plugin, ...title ? { pluginTitle: title } : {} } : {}, requires }
 }
 
 /** A package archive's detached signature, `<archive>.sig.json`. */
@@ -254,7 +256,7 @@ export async function ensureExternalPlugins({ entries, trustedKeys, dshHome, dsh
       if (managed) state.failure = 'signature_invalid'
       folder = entry.source.kind === 'directory' ? entry.source.path : await unpackSigned(entry.source.path, keys, dshHome, undefined, managed)
       state.failure = 'manifest_invalid'
-      const { name, version, description, group, plugin: business, pluginTitle, requires } = await checkPackage(folder, dshRelease)
+      const { name, version, description, group, groupTitle, plugin: business, pluginTitle, requires } = await checkPackage(folder, dshRelease)
       if (managed && (name !== managed.name || version !== managed.version || group !== entry.group || business !== entry.plugin))
         throw new Error(reason('插件包身份与授权清单不符', 'Package identity does not match the authorized manifest'))
       if (managedCowork && !managed && (name.startsWith('@fig-cowork/') || group === coworkGroup))
@@ -262,7 +264,7 @@ export async function ensureExternalPlugins({ entries, trustedKeys, dshHome, dsh
       Object.assign(state, { name, version }, description ? { description } : {})
       if (group && entry.group && group !== entry.group)
         throw new Error(reason(`包声明的插件组 ${group} 与描述文件的 ${entry.group} 不一致`, `The package's group ${group} differs from the descriptor's ${entry.group}`))
-      if (group) state.group = group
+      if (group) Object.assign(state, { group }, groupTitle ? { groupTitle } : {})
       if (group && entry.plugin && business !== entry.plugin)
         throw new Error(reason(`包声明的业务插件 ${business ?? '（基础能力）'} 与描述文件的 ${entry.plugin} 不一致`, `The package's business plugin ${business ?? '(base layer)'} differs from the descriptor's ${entry.plugin}`))
       if (business) Object.assign(state, { plugin: business }, pluginTitle ? { pluginTitle } : {})
@@ -382,6 +384,12 @@ export async function ensureExternalPlugins({ entries, trustedKeys, dshHome, dsh
     else if (record.suspended[name] && item.required) Object.assign(item.state, { status: 'suspended', reason: record.suspended[name] })
     else item.state.status = after?.bundles.includes(name) ? 'ready' : 'off'
   }
+  // A base package the user switched off on the Plugins page: the rest of its group needs it and does not work either.
+  // Those stay selected, so switching the base package on again brings them back, but they say why instead of 'ready'.
+  for (const base of states.filter(state => state.group && !state.plugin && state.status === 'off'))
+    for (const state of states) if (state !== base && state.group === base.group && state.status === 'ready')
+      Object.assign(state, { status: 'off', reason: reason(`插件组 ${state.group} 的基础层 ${base.name} 已关闭，此插件无法工作；在插件页重新打开它即可恢复`,
+        `${base.name}, the base layer of plugin group ${state.group}, is switched off, so this plugin cannot work; switch it on again on the Plugins page`) })
   if (managedCowork) {
     const base = states.find(state => state.group === coworkGroup && !state.plugin)
     const blocked = (after?.bundles ?? []).filter(name => name.startsWith('@fig-cowork/') &&

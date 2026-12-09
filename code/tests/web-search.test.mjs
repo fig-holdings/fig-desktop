@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { apply } from '../harness/web-search/index.js'
+import { apply, personalMode } from '../harness/web-search/index.js'
+import { uiText } from '../harness/shared/ui-text.ts'
 import { nativeSearch } from '../harness/shared/native-search.js'
 import { searchModelRoute } from '../harness/web-search/model-route.js'
 
@@ -12,7 +13,7 @@ const completed = { output: [{ type: 'web_search_call', status: 'completed' },
 test('follow-model binds each tool call to its initiating model and rejects a stale route', async () => {
   let selected
   const routes = new Map()
-  const ctx = { inject() {}, web: { registerSearchProvider(p) { routes.set(p.id, p) } },
+  const ctx = { inject() {}, provide() {}, web: { registerSearchProvider(p) { routes.set(p.id, p) } },
     get(service) {
       if (service === 'agents') return { currentInitiator: () => ({ session: { requestContext: () => selected } }) }
       if (['figGrokSearch', 'figChatgptSearch'].includes(service)) return { search: async model => ({ service, model }) }
@@ -56,23 +57,14 @@ test('personal API search uses the selected endpoint, model and credential, incl
   assert.equal(requests.length, 1)
 })
 
-test('Brave uses only its own key; a refused search and an unsupported model never fall back', async t => {
-  const routes = new Map()
-  let key
-  const calls = []
-  apply({ web: { registerSearchProvider: p => routes.set(p.id, p) }, inject() {},
-    get: () => ({ resolve: async ref => { assert.equal(ref, 'BRAVE_SEARCH_API_KEY'); return { value: key } } }) })
-  const brave = routes.get('fig-brave-search')
-  t.mock.method(globalThis, 'fetch', async (url, opts) => {
-    calls.push(String(url))
-    assert.equal(opts.headers['X-Subscription-Token'], key)
-    assert.equal(opts.headers.authorization, undefined)
-    return new Response(null, { status: 429 })
-  })
-  await assert.rejects(brave.search(request))
-  key = 'brave-test'
-  await assert.rejects(brave.search(request), /429/)
-  assert.deepEqual(calls, ['https://api.search.brave.com/res/v1/web/search?q=Electron&count=3'])
+test('only legacy Brave selection migrates to follow; unrelated choices are preserved', async () => {
+  for (const selected of ['fig-brave-search', 'fig-follow-model', 'fig-deepseek-search', 'custom-search']) {
+    const writes = []
+    const value = await personalMode({ settings: { describe: () => [{ ns: 'web', value: { searchProvider: selected } }],
+      update: async (...args) => writes.push(args) } })
+    assert.equal(value, selected === 'fig-brave-search' ? 'fig-follow-model' : selected)
+    assert.deepEqual(writes, selected === 'fig-brave-search' ? [['web', { searchProvider: 'fig-follow-model' }]] : [])
+  }
 })
 
 test('streamed hosted search accepts citations and rejects an answer made of prose alone', async t => {
@@ -94,7 +86,9 @@ test('a hosted search the service stops reports the failure, not a model without
   await assert.rejects(nativeSearch(route, request), error => /rate_limit_exceeded/.test(error.message)
     && !/secret|native search|原生搜索/.test(error.message))
   events = [{ type: 'response.failed', response: { error: { code: 'server error!' } } }]
-  await assert.rejects(nativeSearch(route, request), error => /搜索服务中途出错。/.test(error.message))
+  await assert.rejects(nativeSearch(route, request), { name: 'Error', message: uiText(
+    '搜索服务中途出错。请稍后重试，或检查账号的用量额度。',
+    'The search service stopped with an error. Try again later, or check the account’s usage limits.') })
   events = [{ type: 'response.incomplete', response: completed }]
   assert.equal((await nativeSearch(route, request)).sources[0].url, citation.url)
 })
@@ -120,7 +114,29 @@ test('team sessions use the Cowork search service and cannot borrow a personal s
     web: { registerSearchProvider: provider => providers.set(provider.id, provider) } }
   apply(ctx, { team: true, organizationProviders: ['organization'] })
   const request = { query: 'synthetic', llmProvider: 'organization' }
-  assert.equal(providers.has('fig-brave-search'), false)
+  assert.equal(providers.has('fig-deepseek-search'), false)
+  await assert.rejects(providers.get('fig-follow-model').search(request))
+  await assert.rejects(async () => services.get('figNativeModelSearch').search(request))
+  const result = { sources: [{ url: 'https://example.com' }], truncated: false }
+  services.set('figCoworkSearch', { search: received => { assert.equal(received, request); return result } })
+  assert.equal(await providers.get('fig-follow-model').search(request), result)
+})
+
+test('a cloud team Profile known only from fig-skin searches through Cowork and leaves the personal DeepSeek credentials out', async () => {
+  const services = new Map(), providers = new Map()
+  services.set('agents', { currentInitiator: () => ({ session: { requestContext: () => ({ provider: 'cowork', model: 'one' }) } }) })
+  const ctx = { get: service => services.get(service), provide: (key, value) => services.set(key, value),
+    inject() {},
+    web: { registerSearchProvider: provider => providers.set(provider.id, provider) } }
+  apply(ctx)
+  // Before fig-skin's service is there, as on the personal desktop: fixed DeepSeek search is offered.
+  assert.equal(providers.get('fig-deepseek-search').available(), true)
+  // The product's fig-skin row (Fig Cowork's cloud wrapper) names a team Profile with organization routes as {id, source}.
+  services.set('figProfileState', { id: 'cloud', edition: 'team', host: 'cloud',
+    teamModels: { organizationProviders: [{ id: 'cowork', source: 'platform' }] } })
+  assert.equal(providers.get('fig-deepseek-search').available(), false)
+  await assert.rejects(providers.get('fig-deepseek-search').search({ query: 'synthetic' }))
+  const request = { query: 'synthetic', llmProvider: 'cowork' }
   await assert.rejects(providers.get('fig-follow-model').search(request))
   await assert.rejects(async () => services.get('figNativeModelSearch').search(request))
   const result = { sources: [{ url: 'https://example.com' }], truncated: false }

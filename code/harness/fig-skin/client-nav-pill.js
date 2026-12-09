@@ -7,7 +7,6 @@ import { watchPage } from '../shared/page-observer.js'
 // (new or opened conversation); appearing from hidden, a resize or reduced motion place it without playing. Workspace
 // session rows only change colour (navPillCss). Local adaptation on DSH's sidebar classes; remove once DSH slides itself.
 export const navPillCss = `
-:root[data-fig-team] [data-slot="sidebar"] :is(nav[class*="_panelList"],[role="tree"]){--dsw-alias-interactive-bg-hover:light-dark(#2631480f,#303035)}
 [data-fig-nav-pill-host]{position:relative}
 [data-fig-nav-pill]{position:absolute;top:0;left:0;z-index:0;pointer-events:none;box-sizing:border-box;border-inline:var(--dsh-sidebar-paint-inset, 0px) solid transparent;background-clip:padding-box;border-radius:var(--dsw-radius-md, 8px);background-color:var(--dsw-alias-interactive-bg-hover)}
 [data-fig-nav-pill-host]:has(>[data-fig-nav-pill]:not([hidden]))>[class*="_panelEntryActive"]{background-color:transparent}

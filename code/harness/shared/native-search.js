@@ -126,14 +126,3 @@ export async function nativeSearch({ api, baseURL, headers, model }, request, si
   }
   throw unsupportedSearch()
 }
-
-export async function braveSearch(key, request, signal) {
-  if (!key) throw new Error(uiText('请先在 Fig 的联网搜索设置中保存 Brave Search API Key。',
-    'Save your Brave Search API key in Fig’s Web search settings first.'))
-  const url = new URL('https://api.search.brave.com/res/v1/web/search')
-  url.searchParams.set('q', request.query)
-  url.searchParams.set('count', String(Math.min(request.maxResults ?? 10, 20)))
-  const response = await searchResponse(url, { headers: { 'X-Subscription-Token': key, accept: 'application/json' }, signal })
-  const result = await response.json()
-  return sources((result.web?.results ?? []).map(item => ({ url: item.url, title: item.title, snippet: item.description })))
-}

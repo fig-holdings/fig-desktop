@@ -10,9 +10,10 @@ try {for await (const chunk of pipe) {input += chunk.toString(); if (Buffer.byte
 finally {clearTimeout(timer); pipe.destroy()}
 let payload
 try {payload = JSON.parse(input)} catch {throw new Error('Invalid attention bootstrap')}
-const {capability, generation, teamPort, teamCapability, managedCowork, allowedMarketBundles} = payload ?? {}
+const {capability, generation, teamPort, teamCapability, modelPort, modelKey, managedCowork, allowedMarketBundles} = payload ?? {}
+const loopbackPort = (port, token) => port === undefined || (Number.isInteger(port) && port >= 1 && port <= 65535 && /^[a-f0-9]{64}$/.test(token ?? ''))
 if (!/^[a-f0-9]{64}$/.test(capability ?? '') || !/^[a-f0-9-]{36}$/.test(generation ?? '') ||
-  (teamPort !== undefined && (!Number.isInteger(teamPort) || teamPort < 1 || teamPort > 65535 || !/^[a-f0-9]{64}$/.test(teamCapability ?? ''))))
+  !loopbackPort(teamPort, teamCapability) || !loopbackPort(modelPort, modelKey))
   throw new Error('Invalid attention bootstrap')
 
 if (allowedMarketBundles !== undefined) {
@@ -34,4 +35,4 @@ if (allowedMarketBundles !== undefined) {
     return enabled && !allowed.has(name) ? deny() : set.call(this, name, enabled)
   })
 }
-Object.defineProperty(globalThis, Symbol.for('fig.attention.bootstrap'), {value: Object.freeze({capability, generation, teamPort, teamCapability, managedCowork: managedCowork === true}), configurable: true})
+Object.defineProperty(globalThis, Symbol.for('fig.attention.bootstrap'), {value: Object.freeze({capability, generation, teamPort, teamCapability, modelPort, modelKey, managedCowork: managedCowork === true}), configurable: true})

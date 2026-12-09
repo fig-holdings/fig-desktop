@@ -289,6 +289,7 @@ const dshView = new DshView({
   failed: pageFailed,
   changed: sendState,
   pluginFailure: (lines, stillCurrent) => { void pluginsFailed(lines, stillCurrent) },
+  signInAgain: () => edition.signInAgain(),
   // The workbench opened without them: DSH shows its own state for other plugins; a Fig plugin update falls back.
   pluginsInactive: (entries, stillCurrent) => {
     void updatesFailed(entries, stillCurrent).then(restarted => { if (!restarted) return managedPluginsInactive(entries, stillCurrent) }).catch(() => undefined)
@@ -434,6 +435,8 @@ async function createService(): Promise<DshService> {
     attentionBootstrap: join(directory, 'shell-bridge/bootstrap.js'),
     modelCatalogBootstrap: join(directory, 'shell-bridge/openai-catalog-bootstrap.js'),
     authorizeTeamRequest: edition.selected ? (profile, request, confirmed) => edition.authorizeTeamRequest(profile, request, confirmed) : undefined,
+    authorizeModelRequest: edition.selected ? (profile, method, path, digest, renew) => edition.authorizeModelRequest(profile, method, path, digest, renew) : undefined,
+    coworkExpired: profile => edition.check(false, profile),
     coworkLog,
     authorizeLocalJob: (profile, plugin, action) => edition.authorizeLocalJob(profile, plugin, action),
     confirmTeamAction: (profile, action, target, signal) => edition.confirmTeamAction(profile, action, target, signal),

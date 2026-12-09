@@ -82,10 +82,17 @@ export function coworkVault(root: string, keychain: Encryption): Vault {
   }
 }
 
-export class CoworkAuthorizationExpired extends Error {}
-/** A Cowork answer other than an expired sign-in: `code` for the program, `reason` (Cowork's own text) to show as is. */
+/** The sign-in is gone: `message` is Cowork's code when it gave one, `reason` its text for the person (code review 1). */
+export class CoworkAuthorizationExpired extends Error {
+  constructor(code?: string, readonly reason?: string) { super(code) }
+}
+/**
+ * A Cowork answer other than an expired sign-in: `code` for the program, `reason` (Cowork's own text) to show as is, and
+ * `actionUrl`, a page on Cowork's own origin where the person fixes it (two-step setup, code review 1).
+ */
 export class CoworkApiError extends Error {
-  constructor(readonly code: string, readonly reason?: string, readonly retryAfter?: number, readonly status?: number) { super('COWORK_UNAVAILABLE') }
+  constructor(readonly code: string, readonly reason?: string, readonly retryAfter?: number, readonly status?: number,
+    readonly actionUrl?: string) { super('COWORK_UNAVAILABLE') }
 }
 const idleLimit = 30 * 24 * 60 * 60 * 1000
 const renewBefore = 30_000
@@ -97,8 +104,10 @@ const teamApi = '/team/v1/'
 export const deviceGone = new Set(['device_revoked', 'credential_revoked', 'recovery_epoch_changed'])
 // A proof the service refused once: sign it again with a new nonce and time before giving up.
 const proofRetry = new Set(['proof_invalid', 'nonce_replayed'])
-// 403s that are not about this sign-in (the session is restricted, or two-step setup is due): show Cowork's reason.
-const shownForbidden = new Set(['restricted_session', 'mfa_enrollment_required'])
+// 403s that are not about this sign-in, shown with Cowork's reason instead of a new sign-in that would be refused again:
+// the session is restricted, two-step setup or re-binding is due, or the organization is disabled or closed (code review 1).
+export const shownForbidden = new Set(['restricted_session', 'mfa_enrollment_required', 'mfa_rebind_required',
+  'org_platform_disabled', 'org_closed'])
 const errorCode = /^[a-z][a-z0-9_]{0,63}$/
 
 /**
@@ -117,6 +126,16 @@ export function problemCode(payload: any): string {
 function problemReason(payload: any) {
   const reason = payload?.reason
   return typeof reason === 'string' && reason.length <= 500 && !/[\u0000-\u001f]/.test(reason) ? reason : undefined
+}
+
+/** Cowork's `actionUrl` when it is an https page on the connection's own origin, without credentials; otherwise none. */
+export function problemActionUrl(payload: any, origin: string): string | undefined {
+  const value = payload?.actionUrl
+  if (typeof value !== 'string' || value.length > 2048) return undefined
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' && url.origin === origin && !url.username && !url.password ? url.href : undefined
+  } catch { return undefined }
 }
 
 /** Retry-After in milliseconds (seconds or an HTTP date), when given. */
@@ -154,11 +173,20 @@ export interface TeamRequestProof {
   bodySha256?: string
   /** The person's own action (Cowork confirmation contract v1). Main asks the person first; see cowork-plugin-bridge.ts. */
   confirm?: { action: string, target?: string }
+  /**
+   * Cowork refused the last credential as `plugin_credential_expired` (code review 1): issue a new one now instead of
+   * handing back the cached one until its own expiry. A refused renewal ends the sign-in as usual.
+   */
+  renew?: boolean
 }
 
-/** Actions Cowork accepts only with the person's confirmation: contract v1 (PRD M02-R05, M01-R22) and v1.1 (M03-R09, M02-AC09). */
+/**
+ * Actions Cowork accepts only with the person's confirmation: contract v1 (PRD M02-R05, M01-R22), v1.1 (M03-R09, M02-AC09)
+ * and Cowork code review 1 (IMP-141 D1, D6): the task market's own actions and the device's mobile approval switch.
+ */
 export const confirmedActions = new Set(['publish', 'retier', 'split_activate', 'deliver', 'review', 'approve',
-  'claim', 'abandon', 'merge', 'repo_bind', 'decide'])
+  'claim', 'abandon', 'merge', 'repo_bind', 'decide', 'model_api', 'credential_revoke',
+  'recall', 'remind', 'reassign_reviewer', 'assign', 'extend_due', 'cancel', 'mobile_approval'])
 
 /**
  * `x-cowork-confirm`: the device key's signature over the confirmed action, bound to the same time and nonce as the
@@ -203,9 +231,31 @@ function teamRequest(value: TeamRequestProof, origin: string) {
   if (confirm !== undefined && (typeof confirm?.action !== 'string' || !confirmedActions.has(confirm.action) ||
     (confirm.target !== undefined && typeof confirm.target !== 'string')))
     throw new Error('COWORK_TEAM_REQUEST')
+  if (value.renew !== undefined && value.renew !== true) throw new Error('COWORK_TEAM_REQUEST')
   return { method: value.method, path: target.pathname, digest: value.bodySha256 ?? digestOf(''), bodySha256: value.bodySha256,
-    ...confirm ? { action: confirm.action } : {} }
+    ...confirm ? { action: confirm.action } : {}, renew: value.renew === true }
 }
+
+/**
+ * Cowork's organization model proxy (Desktop contract §8): main's loopback forwarder (cowork-model-forwarder.ts) signs
+ * each DSH call to these paths exactly as a /team/v1 request, over the body bytes it then sends unchanged.
+ */
+export const modelProxyRoutes: Readonly<Record<string, 'GET' | 'POST'>> = Object.freeze({
+  '/model/v1/models': 'GET', '/model/v1/responses': 'POST', '/model/v1/chat/completions': 'POST', '/model/v1/messages': 'POST' })
+
+/** Gemini's streaming call (Cowork #346): the model reference (`org:…`, with its colons) is part of the path. */
+const geminiModelPath = /^\/model\/v1beta\/models\/([\w.:@-]+(?:\/[\w.:@-]+)*):streamGenerateContent$/
+
+/** The method a model proxy path takes, or undefined for any other path. Cowork signs the pathname without the query
+ * (`?alt=sse`) and the model reference's colons as they are (#346 settled 2026-12-08). */
+export function modelProxyMethod(path: string): 'GET' | 'POST' | undefined {
+  if (Object.hasOwn(modelProxyRoutes, path)) return modelProxyRoutes[path]
+  const reference = geminiModelPath.exec(path)?.[1]
+  return reference && reference.length <= 200 && !reference.split('/').some(part => /^\.+$/.test(part)) ? 'POST' : undefined
+}
+
+/** GET /session with this, so Cowork lists organization models: the forwarder is part of every team launch. */
+const sessionPath = desktopApi + '/session?capabilities=org-model-forwarder'
 
 /** The signed-in member as GET /session describes them; throws on a malformed answer. */
 function coworkIdentity(account: any, origin: string): CoworkIdentity {
@@ -271,9 +321,9 @@ export class CoworkSession {
       if (attempt === 0 && (response.status === 429 || response.status === 503) && wait !== undefined && wait <= 5000) { await delay(wait); continue }
       if ((response.status === 401 || response.status === 403) && !shownForbidden.has(code)) {
         if (deviceGone.has(code)) await this.markDeviceStale()
-        throw new CoworkAuthorizationExpired(code)
+        throw new CoworkAuthorizationExpired(code, problemReason(payload))
       }
-      throw new CoworkApiError(code, problemReason(payload), wait, response.status)
+      throw new CoworkApiError(code, problemReason(payload), wait, response.status, problemActionUrl(payload, this.connection.origin))
     }
   }
 
@@ -379,7 +429,7 @@ export class CoworkSession {
       await this.save(grant, lastUsed, device.id)
     }
 
-    const account = await this.request(desktopApi + '/session', grant, undefined, { cache: true })
+    const account = await this.request(sessionPath, grant, undefined, { cache: true })
     const identity = coworkIdentity(account, this.connection.origin)
     if (!identity.organization) {
       await this.vault.clear(pluginGrantKey)
@@ -389,6 +439,11 @@ export class CoworkSession {
     const tenant = identity.organization.id
     const ours = await this.deviceFor(device, identity.member, tenant)
     let enrolled = ours?.stale ? undefined : ours
+    // A new sign-in supersedes the plugin credential Cowork issued under the previous one (U6 12-06): drop it, the next call gets a new one.
+    if (enrolled && newGrant && enrolled.pluginCredential) {
+      delete enrolled.pluginCredential
+      await this.vault.save('device', enrolled)
+    }
     if (enrolled) await this.observePluginGrant(enrolled, identity)
     else await this.vault.clear(pluginGrantKey)
     // A stale device keeps its Profile: the new key is registered for the same one (Cowork revokes the old device).
@@ -551,12 +606,20 @@ export class CoworkSession {
     })
   }
 
-  private async authorize(profile: string, { method, path, digest, bodySha256, action }:
-    { method: string, path: string, digest: string, bodySha256?: string, action?: string }): Promise<TeamAuthorization> {
+  /** The headers for one organization model call (contract §8): the plugin credential and a device proof over its body. */
+  authorizeModelRequest(profile: string, method: string, path: string, bodySha256: string, renew = false): Promise<TeamAuthorization> {
+    return this.serialize(async () => {
+      if (modelProxyMethod(path) !== method || !/^[\w-]{43}$/.test(bodySha256)) throw new Error('COWORK_MODEL_REQUEST')
+      return this.authorize(profile, { method, path, digest: bodySha256, renew })
+    })
+  }
+
+  private async authorize(profile: string, { method, path, digest, bodySha256, action, renew }:
+    { method: string, path: string, digest: string, bodySha256?: string, action?: string, renew?: boolean }): Promise<TeamAuthorization> {
     let { device, stored } = await this.activeDevice(profile)
     try {
       let credential = device.pluginCredential
-      const needsRenewal = !credential || credential.expires <= this.now() + renewBefore
+      const needsRenewal = renew || !credential || credential.expires <= this.now() + renewBefore
       if (needsRenewal || stored.grant.expires <= this.now() + renewBefore) {
         const active = await this.readCurrent(undefined, { touch: false, registeredOnly: true })
         if (active.profile !== profile) throw new CoworkAuthorizationExpired()

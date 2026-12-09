@@ -188,6 +188,7 @@ html:not([data-fig-fullscreen]) {
   > div:first-child + nav + div:has(> button) { height: 56px; align-items: center; padding: 0 16px 0 10px; }
   > nav { padding-top: 8px; }
   > nav > div { display: flex; flex-direction: column; }
+  > nav [data-fig-settings-hidden] { display: none !important; }
   > nav [data-fig-settings-group] { order: 1; }
   > nav [data-fig-settings-group-first] { margin-top: 30px; position: relative; overflow: visible; }
   > nav [data-fig-settings-group-first]::before {

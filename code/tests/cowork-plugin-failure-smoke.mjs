@@ -58,7 +58,7 @@ const server = createServer(async (req, res) => {
     if (req.url === '/token') return json({ access_token: 'fixture-access', refresh_token: 'fixture-refresh', expires_in: 3600 })
     if (req.url === '/team/v1/plugin-tickets' || req.url.startsWith('/team/')) return json({}, 404)
     assert.equal(req.headers.authorization, 'Bearer fixture-access')
-    if (req.url === '/api/desktop/v1/session') return json({ member: memberId, name: '唐溪', organization: { id: organizationId, name: '测试组织' },
+    if (req.url.split('?')[0] === '/api/desktop/v1/session') return json({ member: memberId, name: '唐溪', organization: { id: organizationId, name: '测试组织' },
       models: { organizationProviders: [{ id: 'organization-proxy', source: 'platform' }], allowPersonal: false,
         defaultModel: { provider: 'organization-proxy', model: 'organization-demo' } },
       plugins: {}, marketPlugins: { allowed: false }, version: 's' + build, grantVersion: build })
