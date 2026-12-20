@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
 import { createHash, createPublicKey, generateKeyPairSync, sign, verify } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { mkdir, readFile, writeFile, readdir, realpath } from 'node:fs/promises'
+import { mkdir, readFile, rename, writeFile, readdir, realpath } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isolatedDevEnvironment } from '../scripts/dev-isolation.mjs'
 import { cleanUp, closeFig, isolatedProfile, launchFig, until, workbenchPage } from '../scripts/isolated-fig.mjs'
-import { openWorkbench } from './helpers/fig-smoke.mjs'
+import { dshEngines, openWorkbench } from './helpers/fig-smoke.mjs'
 import { contractChecker } from './helpers/cowork-contract.mjs'
 
 // A real Fig desktop and loopback authorization/login service. Only synthetic grants and devices.
@@ -46,7 +46,7 @@ const marketName = 'fig-member-market-fixture', marketSpec = join(state.profile,
 if (marketPolicy) {
   await mkdir(marketSpec, { recursive: true })
   await writeFile(join(marketSpec, 'package.json'), JSON.stringify({ name: marketName, version: '1.0.0', type: 'module', exports: './index.js',
-    dsh: { bundle: { patch: './bundle.patch.yml' } }, engines: { dsh: '^0.2.2-rc.1' } }))
+    dsh: { bundle: { patch: './bundle.patch.yml' } }, engines: { dsh: dshEngines() } }))
   await writeFile(join(marketSpec, 'bundle.patch.yml'), JSON.stringify([{ insert: [{ id: 'fixture-member-market', name: marketName }] }]))
   await writeFile(join(marketSpec, 'index.js'), "export function apply(ctx) { ctx.provide('fixtureMemberMarket', true) }")
 }
@@ -56,7 +56,7 @@ if (managed) for (const kind of ['base', 'tasks', 'rd']) {
   const staging = join(state.profile, 'archives', kind), root = join(staging, 'package')
   await mkdir(root, { recursive: true })
   const name = '@fig-cowork/' + kind, version = '0.2.0', layer = kind === 'base' ? 'base' : 'business'
-  await writeFile(join(root, 'package.json'), JSON.stringify({ name, version, type: 'module', exports: './index.js', engines: { dsh: '^0.2.2-rc.1' },
+  await writeFile(join(root, 'package.json'), JSON.stringify({ name, version, type: 'module', exports: './index.js', engines: { dsh: dshEngines() },
     dsh: { bundle: { patch: './bundle.patch.yml' } }, figCowork: { group: 'fig-cowork', layer, ...layer === 'business' ? { plugin: kind } : {} } }))
   await writeFile(join(root, 'bundle.patch.yml'), JSON.stringify([{ insert: [{ id: 'fixture-cowork-' + kind, name }] }]))
   await writeFile(join(root, 'index.js'), 'export function apply(ctx) { ctx.provide(' + JSON.stringify('fixtureCowork-' + kind) + ', true) }')
@@ -163,7 +163,7 @@ const server = createServer(async (req, res) => {
       assert.equal(key.asymmetricKeyType, 'ed25519')
       registrations++
       device = { id: deviceId, profile: request.profile, key }
-      const home = join(state.profile, 'cowork', 'profiles', device.profile)
+      const home = join(state.profile, 'fig-cowork', 'profiles', device.profile)
       await mkdir(join(home, 'profiles/web'), {recursive:true})
       await mkdir(join(home, 'fig'), {recursive:true})
       await writeFile(join(home, 'fig/profile.json'), JSON.stringify({ schema: 1, plugins: [fixture('external-plugin-sample')] }))
@@ -193,7 +193,10 @@ const server = createServer(async (req, res) => {
 })
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
 origin = 'http://127.0.0.1:' + server.address().port
-await writeFile(join(state.profile, 'cowork-connection.json'), JSON.stringify({ issuer: origin, origin, clientId: 'fig-fixture' }))
+// The file offers Cowork's test channel; this Mac's 开发版插件 switch starts off (NOTICE 2026-12-13), so test keys stay refused.
+await writeFile(join(state.profile, 'cowork-connection.json'), JSON.stringify({ issuer: origin, origin, clientId: 'fig-fixture', pluginChannel: 'test' }))
+await mkdir(join(state.profile, 'cowork'), { recursive: true })
+await writeFile(join(state.profile, 'cowork', 'plugin-channel.json'), JSON.stringify({ test: false }))
 state.env.COWORK_TEST_KEY = 'isolated-catalog-only'
 
 let app, passed = false
@@ -202,7 +205,7 @@ async function verifyDesktop() {
   await app.evaluate(({ shell }) => {
     shell.openExternal = async target => { globalThis.coworkBrowser = target }
   })
-  const startup = await app.firstWindow()
+  let startup = await app.firstWindow()
   let page = await openWorkbench(app)
   const openPlugins = async () => {
     await page.getByRole('button', { name: '插件', exact: true }).first().click()
@@ -247,11 +250,32 @@ async function verifyDesktop() {
   await signIn()
   await startup.getByRole('heading', { name: '等待邀请' }).waitFor()
   assert.equal(registrations, 0)
-  assert.deepEqual(await readdir(join(state.profile, 'cowork/profiles')).catch(() => []), [])
+  assert.deepEqual(await readdir(join(state.profile, 'fig-cowork/profiles')).catch(() => []), [])
 
   invited = true
   await startup.getByRole('button', { name: '重新检查' }).click()
   page = await workbenchPage(app)
+  // Team Profiles live in fig-cowork (~/.fig-cowork outside isolation; user 2026-12-14). One left in the old place
+  // (<userData>/cowork/profiles) moves at the next start, and its plugins link again from the new place.
+  await page.getByRole('button', { name: 'Cowork 账号' }).waitFor()
+  {
+    const profiles = await readdir(join(state.profile, 'fig-cowork/profiles'))
+    assert.equal(profiles.length, 1)
+    await closeFig(app); app = undefined
+    await mkdir(join(state.profile, 'cowork/profiles'), { recursive: true })
+    await rename(join(state.profile, 'fig-cowork/profiles', profiles[0]), join(state.profile, 'cowork/profiles', profiles[0]))
+    app = await launchFig(state.env, { args: ['--use-mock-keychain'] })
+    await app.evaluate(({ shell }) => { shell.openExternal = async target => { globalThis.coworkBrowser = target } })
+    startup = await app.firstWindow()
+    page = await workbenchPage(app)
+    await page.getByRole('button', { name: 'Cowork 账号' }).waitFor()
+    assert.deepEqual(await readdir(join(state.profile, 'cowork/profiles')), [], 'moved out of the old place')
+    const web = JSON.parse(await readFile(join(state.profile, 'fig-cowork/profiles', profiles[0], 'profiles/web/package.json'), 'utf8'))
+    const specs = Object.values(web.dependencies ?? {}).map(String)
+    assert.ok(specs.some(spec => spec.includes('/fig-cowork/profiles/')), 'plugins linked from the new place')
+    assert.equal(specs.filter(spec => spec.includes('/cowork/profiles/') && !spec.includes('/fig-cowork/')).length, 0, 'none from the old place')
+    console.log('PASS: a team Profile in the old place moves to fig-cowork and its plugins link again')
+  }
   const account = page.getByRole('button', { name: 'Cowork 账号' })
   await account.waitFor()
   assert.match(await account.innerText(), /唐溪.*测试组织/s)
@@ -270,7 +294,7 @@ async function verifyDesktop() {
   if (marketPolicy) {
     const market = (operation, values = {}) => post('cowork-team-probe', 'market', { operation, ...values })
     const refused = { refused: 'COWORK_MARKET_PLUGINS_DISABLED' }
-    const webManifest = () => readFile(join(state.profile, 'cowork/profiles', device.profile, 'profiles/web/package.json'), 'utf8').then(JSON.parse)
+    const webManifest = () => readFile(join(state.profile, 'fig-cowork/profiles', device.profile, 'profiles/web/package.json'), 'utf8').then(JSON.parse)
     const restart = async value => {
       await closeFig(app)
       app = undefined
@@ -314,7 +338,7 @@ async function verifyDesktop() {
     await until(() => reports.length)
     assert.deepEqual(reports[0].plugins.filter(item => item.group === 'fig-cowork').map(({ name, status }) => [name, status]),
       [['@fig-cowork/base', 'ready'], ['@fig-cowork/tasks', 'ready'], ['@fig-cowork/rd', 'failed']])
-    const web = JSON.parse(await readFile(join(state.profile, 'cowork/profiles', device.profile, 'profiles/web/package.json'), 'utf8'))
+    const web = JSON.parse(await readFile(join(state.profile, 'fig-cowork/profiles', device.profile, 'profiles/web/package.json'), 'utf8'))
     assert.deepEqual(web.dsh.profile.bundles.filter(name => name.startsWith('@fig-cowork/')).sort(), ['@fig-cowork/base', '@fig-cowork/tasks'])
     assert.deepEqual(await post('cowork-team-probe', 'loadedPackages'), ['base', 'tasks'])
     assert.ok((await post('cowork-team-probe', 'ticket')).expiresAt)
@@ -387,6 +411,28 @@ async function verifyDesktop() {
   assert.ok(await rootItems.evaluateAll(rows => rows.every(row => row.querySelector('svg'))))
   await item('设置').click()
   await settings.waitFor()
+  // 开发版插件 (NOTICE 2026-12-13): in 通用设置 because the connection file offers the test channel; off, no mark.
+  await settings.locator('nav button').filter({ hasText: /^通用设置$/ }).click()
+  const devSwitch = settings.locator('[data-fig-dev-plugins-setting] [role="switch"]')
+  await devSwitch.waitFor()
+  assert.equal(await devSwitch.getAttribute('aria-checked'), 'false')
+  // Its own heading, above 任务提醒 (Lab 2026-12-13: as a bare row at the foot of 通用设置 it was missed).
+  assert.equal(await settings.locator('[data-fig-dev-plugins-setting] h3').textContent(), 'Cowork 测试')
+  assert.ok(await settings.evaluate(dialog => { const mine = dialog.querySelector('[data-fig-dev-plugins-setting]'), alerts = dialog.querySelector('[data-fig-attention-settings]')
+    return !alerts || Boolean(mine.compareDocumentPosition(alerts) & Node.DOCUMENT_POSITION_FOLLOWING) }), 'Cowork 测试 comes before 任务提醒')
+  assert.equal(await page.locator('[data-fig-dev-plugins]').count(), 0)
+  // The team mode's folders (方案 v2, user 2026-12-14): set here like the personal ones, the personal ones until then;
+  // its data folder is Fig's. 联网搜索 only says the team edition sets the search, so it is not listed.
+  assert.equal(await settings.locator('nav button:visible').filter({ hasText: /^联网搜索$/ }).count(), 0, '联网搜索 hidden')
+  await settings.locator('nav button').filter({ hasText: /^运行环境$/ }).click()
+  await settings.getByText('沿用个人模式的启动目录', { exact: false }).waitFor()
+  assert.equal(await settings.getByRole('button', { name: /^设置启动目录/ }).isEnabled(), true, 'the team startup folder can be set')
+  // The default Workspace row is back in both editions, following the startup folder until set apart (Cowork #62).
+  assert.equal(await settings.getByRole('button', { name: '设置默认工作区目录', exact: true }).isEnabled(), true, 'the team default workspace can be set')
+  await settings.getByText('跟随启动目录', { exact: true }).first().waitFor()
+  assert.equal(await settings.getByRole('button', { name: /^设置DSH数据目录/ }).count(), 0, 'the team data folder cannot')
+  await settings.getByText('由 Fig Cowork 管理', { exact: false }).waitFor()
+  await settings.screenshot({ path: join(evidence, 'team-directories.png') })
   await page.keyboard.press('Escape')
   await settings.waitFor({ state: 'hidden' })
 
@@ -417,7 +463,7 @@ async function verifyDesktop() {
       }
       await account.click()
       await item('切换到个人版').waitFor()
-      assert.equal(await item('切换到个人版').locator('svg use[href="#dsw-icon-user-outline-medium"]').count(), 1)
+      assert.equal(await item('切换到个人版').locator('svg use[href="#dsw-icon-user-outline-regular"]').count(), 1)
       await item('主题外观').click()
       await item('深色').waitFor()
       // QA03: DSH's submenu draws no selection, so the chosen theme carries Fig's check mark.
@@ -484,6 +530,8 @@ async function verifyDesktop() {
     [node.getAttribute('data-fig-model-source'), node.querySelector('[data-menu-group-heading]')?.textContent, node.getAttribute('data-fig-model-blocked')]))
   await page.locator('[role="menu"] [role="group"]').filter({ hasText: 'Org Chat' }).first().waitFor({ timeout: 30_000 })
   const before = await groups()
+  // #61: this fixture lists no Anthropic or Gemini model, so those routes show no group and no 「加载失败」 row.
+  assert.deepEqual(await page.getByText(/加载失败|failed to load/i).allTextContents(), [], 'no failed-load row')
   // QA35: Fig Cowork's two routes are one group under one heading, first; the other organization route keeps 「… 组织」.
   assert.deepEqual(before.slice(0, 3).map(group => [group[0], group[1]]), [['organization', 'Fig Cowork · 组织提供'], ['organization', 'Fig Cowork · 组织提供'], ['organization', before[2][1]]])
   assert.match(before[2][1], / 组织$/)
@@ -560,7 +608,7 @@ async function verifyDesktop() {
   await uploadFrom(treeFolder, '上传到云盘', [folder])
   console.log('PASS: native delivered and changed file menus, file tree folder, Cloud Drive callback, mixed native multi-picker dispatch')
 
-  const teamHome = join(state.profile, 'cowork/profiles', device.profile)
+  const teamHome = join(state.profile, 'fig-cowork/profiles', device.profile)
   await writeFile(join(teamHome, 'retained-data'), 'synthetic')
   const sealed = await readFile(join(state.profile, 'cowork/session.json'), 'utf8')
   assert.doesNotMatch(sealed, /fixture-access|fixture-refresh/)
@@ -589,6 +637,32 @@ async function verifyDesktop() {
   await page.getByRole('button', { name: 'Cowork 账号' }).waitFor()
   assert.equal(registrations, 1, 'Signing in again with the same device must reuse the Profile')
   assert.equal(await readFile(join(teamHome, 'retained-data'), 'utf8'), 'synthetic')
+
+  // 开发版插件 on (NOTICE 2026-12-13): Fig asks, saves it for this Mac and restarts the team Profile, which shows the mark.
+  await app.evaluate(({ dialog }) => {
+    globalThis.restoreDevDialog = dialog.showMessageBox
+    dialog.showMessageBox = async (_parent, options) => { (globalThis.devDialogs ??= []).push(options.message); return { response: 1 } }
+  })
+  await page.locator('[data-fig-sidebar-settings]').click()
+  const devSettings = page.locator('[data-shortcut-modal="settings"]')
+  await devSettings.locator('nav button').filter({ hasText: /^通用设置$/ }).click()
+  await clickAndLeave(devSettings.locator('[data-fig-dev-plugins-setting] [role="switch"]'))
+  page = await workbenchPage(app)
+  await page.locator('[data-fig-dev-plugins="wide"]').waitFor()
+  assert.equal(await page.locator('[data-fig-dev-plugins="wide"]').textContent(), '开发版插件')
+  assert.deepEqual(JSON.parse(await readFile(join(state.profile, 'cowork', 'plugin-channel.json'), 'utf8')), { test: true })
+  await page.screenshot({ path: join(evidence, 'dev-plugins-on.png') })
+  // Off: test keys are dropped again and the mark goes.
+  const devPage = page
+  await page.evaluate(() => { void window.__FIG_EDITION__.action('devPluginsOff') })
+  await until(() => devPage.isClosed(), { timeout: 25_000, message: 'turning development plugins off did not restart the team Profile' })
+  page = await workbenchPage(app)
+  await page.getByRole('button', { name: 'Cowork 账号' }).waitFor()
+  assert.equal(await page.locator('[data-fig-dev-plugins]').count(), 0)
+  assert.deepEqual(JSON.parse(await readFile(join(state.profile, 'cowork', 'plugin-channel.json'), 'utf8')), { test: false })
+  const devDialogs = await app.evaluate(({ dialog }) => { dialog.showMessageBox = globalThis.restoreDevDialog; return globalThis.devDialogs })
+  assert.equal(devDialogs[0], '开启开发版插件？', JSON.stringify(devDialogs))
+  console.log('PASS: 开发版插件 switch offered by the connection file, saved per Mac, mark while on, team Profile restarts both ways')
 
   // Server-side revocation is reflected in the native screen, while local Profile data remains available.
   revoked = true

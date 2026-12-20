@@ -28,12 +28,18 @@
 // - usage:    the usage heat map's view (null while first read): { days, cells[7][24], peak, total, loading, failed },
 //             each cell with total, input, cache, output, projects, models and sessions [{ id, total }] adding up to
 //             total ('' for calls without a Session).
+//
+// Version 3 adds `kind: 'entries'`: { entries: [{ id, group, title, detail, sessionId, onOpen }] } items a plugin puts
+// into 「需你处理」's own groups: `group` is 'pending' (待处理), 'running' (运行中), 'result' (新结果) or 'failure' (异常).
+// An entry whose `sessionId` is already a card of that group adds its `detail` as a line on that card; any other is a
+// card of its own (title, detail), and the group's count includes it. `onOpen(entry)` runs when its title is pressed.
+// Entries are plain text; the plugin draws nothing inside the board.
 
 import { t } from './client-locale.js'
 import { orderedRegistry } from '../shared/ordered-registry.js'
 
-export const version = 2
-const kinds = new Set(['view', 'summary', 'attention', 'section', 'decoration', 'projects', 'tool'])
+export const version = 3
+const kinds = new Set(['view', 'summary', 'attention', 'section', 'decoration', 'projects', 'tool', 'entries'])
 
 /** @param {{ sessions?: { get(): any[], subscribe(listener: () => void): () => void }, usage?: { get(): any, subscribe(listener: () => void): () => void } }} [stores] */
 export function activityExtensions(stores = {}) {
@@ -62,6 +68,9 @@ export function activityExtensions(stores = {}) {
     list,
     /** Tags for one session's cards, from every decoration. */
     tags: sessionId => list('decoration').flatMap(item => Array.isArray(item.tags?.[sessionId]) ? item.tags[sessionId] : []),
+    /** Plugins' entries for one of 「需你处理」's groups ('pending', 'running', 'result', 'failure'). */
+    entries: group => list('entries').flatMap(item => Array.isArray(item.entries) ? item.entries : [])
+      .filter(entry => entry && entry.group === group && typeof entry.id === 'string' && typeof entry.title === 'string'),
     /** Extra counts for "Needs attention". */
     attention: () => list('attention').filter(item => Number.isFinite(item.count) && item.count > 0)
   }

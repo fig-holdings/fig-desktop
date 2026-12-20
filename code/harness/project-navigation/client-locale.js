@@ -35,7 +35,38 @@ const zh = {
   'main.ungrouped': '未分组',
   'main.couldNotOpenSessionTry': '无法打开会话，请在列表中重试。',
   'main.recentSessions': '最近会话',
-  'main.iconAndColorMenu': '图标与颜色…'
+  'main.iconAndColorMenu': '图标与颜色…',
+  'main.devices': '设备',
+  'devices.title': '设备',
+  'devices.intro': '添加你自己的其他 Mac。Fig 通过 SSH 连接它们，以后在侧栏显示它们上面的会话，并可以接着操作。需要免密钥的 SSH 登录；对方要开着 Fig，或用「退出（保持 DSH 后台）」退出。',
+  'devices.addTitle': '添加设备',
+  'devices.addHint': '从 ~/.ssh/config 里选主机，或直接填写。',
+  'devices.host': 'SSH 主机',
+  'devices.hostPlaceholder': 'SSH 主机，例如 my-mac',
+  'devices.name': '名称',
+  'devices.namePlaceholder': '名称（可不填）',
+  'devices.add': '添加',
+  'devices.remove': '移除',
+  'devices.duplicate': '这个主机已经添加过了。',
+  'devices.invalidHost': '主机名只能包含字母、数字和 . _ - @ :，且不能以 - 开头。',
+  'devices.actionFailed': '操作未完成，请稍后重试。',
+  'devices.unavailable': '设备设置只在 Fig 桌面端可用。',
+  'devices.otherDevices': '其他设备',
+  'devices.onDevice': '在',
+  'devices.status.online': '已连接',
+  'devices.status.connecting': '正在连接',
+  'devices.status.offline': '离线',
+  'devices.status.incompatible': '版本不同',
+  'devices.status.error': '连接失败',
+  'devices.lastActive': '最后活动',
+  'devices.reconnect': '重新连接',
+  'devices.showRest.one': '展开其余 {count} 个会话',
+  'devices.showRest.other': '展开其余 {count} 个会话',
+  'devices.showLess': '收起',
+  'devices.manage': '管理设备',
+  'devices.deviceOffline': '{device} 已离线',
+  'devices.olderFig': '{device} 上的 Fig 版本较旧，更新后才能在这里打开',
+  'devices.couldNotOpen': '无法打开 {device} 上的会话'
 }
 
 /** @type {{ [K in keyof typeof zh]: string }} */
@@ -72,7 +103,45 @@ const en = {
   'main.ungrouped': 'Ungrouped',
   'main.couldNotOpenSessionTry': 'Could not open session. Try from the list.',
   'main.recentSessions': 'Recent sessions',
-  'main.iconAndColorMenu': 'Icon and color…'
+  'main.iconAndColorMenu': 'Icon and color…',
+  'main.devices': 'Devices',
+  'devices.title': 'Devices',
+  'devices.intro': 'Add your own other Macs. Fig reaches them over SSH and will show their sessions in the sidebar so you can carry on with them. SSH must sign in without a prompt; the other Mac keeps Fig open or quits it with "Quit, Keeping DSH in the Background".',
+  'devices.addTitle': 'Add a Device',
+  'devices.addHint': 'Pick a host from ~/.ssh/config or type one.',
+  'devices.host': 'SSH host',
+  'devices.hostPlaceholder': 'SSH host, such as my-mac',
+  'devices.name': 'Name',
+  'devices.namePlaceholder': 'Name (optional)',
+  'devices.add': 'Add',
+  'devices.remove': 'Remove',
+  'devices.duplicate': 'This host is already added.',
+  'devices.invalidHost': 'A host may contain only letters, digits and . _ - @ :, and cannot start with -.',
+  'devices.actionFailed': 'That did not finish. Try again shortly.',
+  'devices.unavailable': 'Device settings are only available in Fig Desktop.',
+  'devices.otherDevices': 'Other devices',
+  'devices.onDevice': 'On',
+  'devices.status.online': 'Connected',
+  'devices.status.connecting': 'Connecting',
+  'devices.status.offline': 'Offline',
+  'devices.status.incompatible': 'Different version',
+  'devices.status.error': 'Connection failed',
+  'devices.lastActive': 'Last active',
+  'devices.reconnect': 'Reconnect',
+  'devices.showRest.one': 'Show {count} more session',
+  'devices.showRest.other': 'Show {count} more sessions',
+  'devices.showLess': 'Collapse',
+  'devices.manage': 'Manage devices',
+  'devices.deviceOffline': '{device} is offline',
+  'devices.olderFig': 'Fig on {device} is older. Update it to open this session here',
+  'devices.couldNotOpen': 'Could not open the session on {device}'
 }
 
 export const { t, install } = pageLocale('fig.project-navigation', zh, en)
+
+/**
+ * The word for each device state (shared/page-contract.ts deviceStates), in 设置 › 设备 and the sidebar.
+ * @type {{ [S in import('../shared/page-contract.ts').DeviceState]: `devices.status.${S}` }}
+ */
+export const deviceStatusKey = { online: 'devices.status.online', connecting: 'devices.status.connecting', offline: 'devices.status.offline',
+  error: 'devices.status.error', incompatible: 'devices.status.incompatible' }

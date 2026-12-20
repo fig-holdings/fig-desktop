@@ -6,10 +6,12 @@
 //
 // Contract, version 1 (a provider freezes the object):
 //   version: 1
-//   actions: the EditionAction values it carries out ('personal' | 'team' | 'signOut' | 'check' | 'removeDevice');
+//   actions: the EditionAction values it carries out ('personal' | 'team' | 'signOut' | 'check' | 'removeDevice' |
+//            'devPluginsOn' | 'devPluginsOff', the last two on the desktop only);
 //            the menu offers only these
 //   read(): Promise<EditionState>            app/shared/protocol.ts: edition, available, name, organization,
-//                                             adminConsoleUrl, allowPersonal, screen
+//                                             adminConsoleUrl, allowPersonal, screen, avatarUrl (optional,
+//                                             same-origin picture; a failed load shows the initial)
 //   subscribe(listener): () => void          each new EditionState
 //   action(action): Promise<void>            one of `actions`; rejects otherwise
 
@@ -20,5 +22,6 @@
  */
 export function editionCapabilities(source) {
   const has = action => Array.isArray(source?.actions) && source.actions.includes(action)
-  return { switchEdition: has('personal') && has('team'), signIn: has('team'), signOut: has('signOut'), removeDevice: has('removeDevice') }
+  return { switchEdition: has('personal') && has('team'), signIn: has('team'), signOut: has('signOut'), removeDevice: has('removeDevice'),
+    devPlugins: has('devPluginsOn') && has('devPluginsOff') }
 }

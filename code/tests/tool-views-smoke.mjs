@@ -5,13 +5,12 @@ import assert from 'node:assert/strict'
 import { chmod, mkdir, writeFile } from 'node:fs/promises'
 import { delimiter, join } from 'node:path'
 import { isolatedProfile, launchFig, cleanUp, until } from '../scripts/isolated-fig.mjs'
-import { evidenceDir, insertProbes, openWorkbench, writeResult } from './helpers/fig-smoke.mjs'
+import { evidenceDir, insertProbes, openWorkbench, withoutNextStepHint, writeResult } from './helpers/fig-smoke.mjs'
 
 const evidence = await evidenceDir('tool-views')
 const state = await isolatedProfile('tool-views', { extraEnv: root => ({ GROK_HOME: join(root, 'grok'), GROK_AUTH_PATH: join(root, 'grok/auth.json'), CODEX_HOME: join(root, 'codex'),
   PATH: join(root, 'bin') + delimiter + process.env.PATH }) })
 await insertProbes(state, ['handoff-probe', 'toolview-probe'])
-await writeFile(join(state.dshHome, 'fig/next-step.json'), JSON.stringify({ enabled: false }))
 // The stand-in external agent: writes a fixed review to the file `codex exec -o` names.
 await mkdir(join(state.profile, 'bin'))
 await writeFile(join(state.profile, 'bin/codex'), `#!/bin/sh
@@ -33,7 +32,7 @@ const rpc = (prefix, endpoint, payload = {}) => page.evaluate(async ({ prefix, e
 })
 const probe = (endpoint, payload) => rpc('/handoff-probe', endpoint, payload)
 try {
-  app = await launchFig(state.env); page = await openWorkbench(app)
+  app = await launchFig(state.env); await withoutNextStepHint(app); page = await openWorkbench(app)
   await page.setViewportSize({ width: 1440, height: 900 })
   const parent = await probe('parent', { workspacePath: state.workspace, cwd: state.workspace, preset: 'workspace-write', title: 'Tool view probe', route: { provider: 'synthetic-toolview', model: 'offline' } })
   const turn = async (name, args, timeout = 60_000) => {

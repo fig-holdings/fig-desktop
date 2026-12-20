@@ -8,6 +8,7 @@ import { desktopBridge } from './bridge.ts'
 import { publicProfile } from '../shared/profile-contract.ts'
 import { teamModels } from '../shared/team-models.ts'
 import { dshHome } from '../shared/dsh-home.js'
+import { deviceSessions } from '../shared/device-sessions.ts'
 
 // Fig Desktop's shell, as seen from inside DSH. Packages never reach
 // the Electron main process themselves; this package is the one place that does, in both directions:
@@ -32,7 +33,8 @@ export function pageRenderer(command) {
       .filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]]))
     try {
       const result = await runOwnedAgent({file: command.executable, args: [...command.args, '--fig-capture=' + jobPath], cwd: process.cwd(), input: '', env, signal})
-      await writeFile(logPath, `exit ${result.code} ${result.signal ?? ''}\n${result.out.slice(-4000)}\n${result.err.slice(-4000)}`)
+      // Readable by this OS user only, like the rest of the run folder (audit F-14).
+      await writeFile(logPath, `exit ${result.code} ${result.signal ?? ''}\n${result.out.slice(-4000)}\n${result.err.slice(-4000)}`, { mode: 0o600 })
       if (result.code !== 0) throw new Error('The page capture did not finish; see its local capture.log')
     } catch (error) {
       if (signal?.aborted) throw new Error('Preview cancelled or timed out; owned process cleanup awaited.')
@@ -88,7 +90,10 @@ export function coworkTeamCapability(port, token, managed = false) {
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(request)
     })
     // 409: the person declined `authorize({ ..., confirm })`, or it timed out; nothing was signed.
-    if (!response.ok) throw new Error(response.status === 401 ? 'COWORK_AUTH_EXPIRED' : response.status === 409 ? 'COWORK_CONFIRM_DECLINED' : 'COWORK_TEAM_UNAVAILABLE')
+    // 422: the method and path are not the confirmed action's own route (audit F-4); main asked nothing and signed nothing.
+    // 413: the request is over the bridge's limit (code review 16): a refused request, like 400, not Cowork being down.
+    if (!response.ok) throw new Error(response.status === 401 ? 'COWORK_AUTH_EXPIRED' : response.status === 409 ? 'COWORK_CONFIRM_DECLINED' :
+      response.status === 422 ? 'CONFIRM_TARGET_MISMATCH' : response.status === 400 || response.status === 413 ? 'COWORK_TEAM_REQUEST' : 'COWORK_TEAM_UNAVAILABLE')
     return response.json()
   }
   return Object.freeze({ version: 1, authorize: request => call('authorize', request),
@@ -121,8 +126,11 @@ export function apply(ctx, config = {}) {
     ...origin && process.platform === 'darwin' ? { openExternal: externalOpener(origin) } : {}
   })
   if (!bootstrap) return
-  ctx.inject(['figAttention'], scope => {
-    const bridge = desktopBridge(bootstrap.capability, bootstrap.generation, scope.figAttention)
-    registerPageRoute(scope, '/fig-desktop', 'desktop reads', (_connection, req, res) => bridge(req, res))
+  // The task activity package needs both Session services itself, so asking for them here narrows nothing.
+  ctx.inject(['figAttention', 'sessionController', 'workspaceRegistry'], scope => {
+    const sessions = async () => deviceSessions((await scope.sessionController.list({}, AbortSignal.timeout(2500))).items, scope.workspaceRegistry)
+    const bridge = desktopBridge(bootstrap.capability, bootstrap.generation, scope.figAttention, sessions)
+    // Main reads it with the capability, not a DSH page sign-in: DSH 0.3 admits it anonymously and the bridge checks.
+    registerPageRoute(scope, '/fig-desktop', 'desktop reads', (_peer, req, res) => bridge(req, res), { auth: 'anonymous' })
   })
 }

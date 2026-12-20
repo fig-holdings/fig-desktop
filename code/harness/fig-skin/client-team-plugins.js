@@ -8,6 +8,9 @@ import { isZh } from '../shared/page-locale.js'
 // card opens its detail: the packages it contains, each with version, signature and status. Rows and detail follow the
 // look of DSH's bundle list and detail, drawn here because DSH 0.2.2-rc.5 does not export those components.
 
+/** An organization's choice, not a fault: shown as a grey note, never an alert (Cowork #136). */
+export const quietOff = off => off === 'unsubscribed' || off === 'tenant' || off === 'member'
+
 /** One unit's packages → its state: on, the organization has not enabled it, or off with the first reason. */
 export function unitState(packages) {
   if (packages.length && packages.every(item => item.status === 'ready')) return { on: true }
@@ -17,21 +20,26 @@ export function unitState(packages) {
   return { on: false, reason: off?.reason }
 }
 
+/** A business plugin's display name in the page's language: English pages take `pluginTitleEn` when it is declared. */
+export const pluginTitleOf = (item, zh = isZh()) => (zh ? undefined : item.pluginTitleEn) ?? item.pluginTitle
+
 /** The team group's base layer and business plugins, from the Profile's plugin states. */
-export function teamUnits(plugins = []) {
+export function teamUnits(plugins = [], zh = isZh()) {
   const members = plugins.filter(item => item.group)
   const base = members.filter(item => !item.plugin)
   const business = new Map()
   for (const item of members) if (item.plugin) {
-    const unit = business.get(item.plugin) ?? { id: item.plugin, title: item.pluginTitle ?? item.plugin, packages: [] }
-    if (item.pluginTitle) unit.title = item.pluginTitle
+    const unit = business.get(item.plugin) ?? { id: item.plugin, title: pluginTitleOf(item, zh) ?? item.plugin, packages: [] }
+    if (pluginTitleOf(item, zh)) unit.title = pluginTitleOf(item, zh)
     unit.packages.push(item)
     business.set(item.plugin, unit)
   }
   return { group: members[0]?.group, base, business: [...business.values()] }
 }
 
-const shortName = name => name?.replace(/^@[^/]+\//, '') ?? ''
+/** A package name without its scope. */
+export const shortName = name => name?.replace(/^@[^/]+\//, '') ?? ''
+const businessLine = count => t(count === 1 ? 'team-plugins.businessLine.one' : 'team-plugins.businessLine.other', { count })
 /** Fig's reasons are 「中文 / English」 (app/main/external-plugins.ts reason()): the page shows its language's half. */
 export const localReason = (text, zh = isZh()) => {
   const at = text?.indexOf(' / ') ?? -1
@@ -51,6 +59,7 @@ export const teamPluginsCss = `
 .fig-team-tag{font-size:11px;font-weight:400;line-height:18px;padding:0 6px;border-radius:9px;background:var(--dsw-alias-bg-layer-2,rgba(0,0,0,.05));color:var(--dsw-alias-label-secondary)}
 .fig-team-line{margin:6px 0 0;color:var(--dsw-alias-label-secondary);font-size:14px;line-height:1.6;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .fig-team-reason{margin:6px 0 0;font-size:13px;line-height:1.5;color:var(--dsw-alias-label-danger,#d33);overflow-wrap:anywhere}
+.fig-team-reason.is-quiet{color:var(--dsw-alias-label-secondary)}
 .fig-team-lock{display:inline-flex}
 [data-fig-team-detail] .fig-team-back{border:0;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;padding:0;margin-bottom:16px;cursor:pointer}
 [data-fig-team-detail] header{display:flex;align-items:center;justify-content:space-between;gap:16px}
@@ -97,6 +106,11 @@ export function teamPluginsTab(react, { Switch }, profile) {
       ...state.disabled ? [t(offTag[state.off] ?? offTag.tenant)] : []]
   }
 
+  function Reason({ state }) {
+    const quiet = state.disabled && quietOff(state.off)
+    return h('p', { className: 'fig-team-reason' + (quiet ? ' is-quiet' : ''), role: quiet ? undefined : 'alert' }, localReason(state.reason))
+  }
+
   function Bundle({ unit, onOpen }) {
     const state = unitState(unit.packages)
     const why = unit.base ? t('team-plugins.baseLocked') : t('team-plugins.businessLocked')
@@ -104,8 +118,8 @@ export function teamPluginsTab(react, { Switch }, profile) {
       icon(false),
       h('button', { type: 'button', onClick: () => onOpen(unit.id) },
         h('span', { className: 'fig-team-name' }, unit.title, tags(unit, state).map(tag => h('span', { key: tag, className: 'fig-team-tag' }, tag))),
-        h('p', { className: 'fig-team-line' }, unit.base ? t('team-plugins.baseLine') : t('team-plugins.businessLine', { count: unit.packages.filter(item => item.version).length })),
-        !state.on && state.reason && h('p', { className: 'fig-team-reason', role: 'alert' }, localReason(state.reason))),
+        h('p', { className: 'fig-team-line' }, unit.base ? t('team-plugins.baseLine') : businessLine(unit.packages.filter(item => item.version).length)),
+        !state.on && state.reason && h(Reason, { state })),
       h(Lock, { label: unit.title, state, why }))
   }
 
@@ -117,8 +131,8 @@ export function teamPluginsTab(react, { Switch }, profile) {
       h('header', null, icon(false), h(Lock, { label: unit.title, state, why: unit.base ? t('team-plugins.baseLocked') : t('team-plugins.businessLocked') })),
       h('div', { className: 'fig-team-name', style: { marginTop: 12 } }, unit.title, tags(unit, state).map(tag => h('span', { key: tag, className: 'fig-team-tag' }, tag))),
       h('code', null, `${unit.packages[0]?.group ?? ''} · ${unit.base ? 'base' : unit.id}`),
-      h('p', { className: 'fig-team-line', style: { whiteSpace: 'normal' } }, unit.base ? t('team-plugins.baseLine') : t('team-plugins.businessLine', { count: unit.packages.length })),
-      !state.on && state.reason && h('p', { className: 'fig-team-reason', role: 'alert' }, localReason(state.reason)),
+      h('p', { className: 'fig-team-line', style: { whiteSpace: 'normal' } }, unit.base ? t('team-plugins.baseLine') : businessLine(unit.packages.length)),
+      !state.on && state.reason && h(Reason, { state }),
       h('hr'),
       h('h2', null, t('team-plugins.components', { count: unit.packages.length, ready })),
       unit.packages.map(item => h('div', { key: item.name ?? item.origin, 'data-fig-team-component': item.name ?? item.origin },

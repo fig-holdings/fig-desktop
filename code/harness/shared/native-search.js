@@ -35,9 +35,41 @@ export async function searchResponse(url, options) {
   return response
 }
 
+/** One search reply, read whole, is at most this many bytes; a stream at most this many bytes in all. */
+const maxResponseBytes = 4_000_000
+/** A stream's finished output items kept until it completes. */
+const maxStreamItems = 64
+
+/**
+ * The response body as text, counted in bytes as it arrives: past `maxBytes` the body is cancelled and the search
+ * refused, before any of it is parsed.
+ * @param {Response} response @param {number} [maxBytes]
+ */
+export async function readBounded(response, maxBytes = maxResponseBytes) {
+  const reader = response.body?.getReader()
+  if (!reader) throw unsupportedSearch()
+  const chunks = []
+  let total = 0
+  try {
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      total += value.byteLength
+      if (total > maxBytes) throw unsupportedSearch()
+      chunks.push(value)
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => undefined)
+    throw error
+  }
+  return Buffer.concat(chunks).toString('utf8')
+}
+
+const boundedJson = async response => JSON.parse(await readBounded(response))
+
 async function responsesResult(response) {
   const contentType = response.headers.get('content-type')?.toLowerCase()
-  if (contentType?.includes('json')) return response.json()
+  if (contentType?.includes('json')) return boundedJson(response)
   // A Responses stream carries all finalized output in response.completed. Ignore partial text.
   // The subscription gateway can send that stream without a Content-Type header.
   const reader = response.body?.getReader()
@@ -46,16 +78,18 @@ async function responsesResult(response) {
   let pending = ''
   let format = contentType?.includes('text/event-stream') ? 'event-stream' : undefined
   const items = []
+  let total = 0
   try {
     while (true) {
       const { value, done } = await reader.read()
+      total += value?.byteLength ?? 0
+      if (total > maxResponseBytes) throw unsupportedSearch()
       pending += decoder.decode(value, { stream: !done })
       if (!format) {
         const start = pending.trimStart()[0]
         if (start) format = start === '{' ? 'json' : 'event-stream'
       }
       if (format === 'json') {
-        if (pending.length > 4_000_000) throw unsupportedSearch()
         if (done) return JSON.parse(pending)
         continue
       }
@@ -68,7 +102,7 @@ async function responsesResult(response) {
         const data = line.slice(5).trim()
         if (!data || data === '[DONE]') continue
         const event = JSON.parse(data)
-        if (event.type === 'response.output_item.done' && event.item) items.push(event.item)
+        if (event.type === 'response.output_item.done' && event.item && items.push(event.item) > maxStreamItems) throw unsupportedSearch()
         // An incomplete response (a token limit) still carries the searches it finished.
         if (['response.completed', 'response.done', 'response.incomplete'].includes(event.type)) {
           const output = event.response?.output
@@ -76,7 +110,7 @@ async function responsesResult(response) {
         }
         if (event.type === 'error' || event.type === 'response.failed') throw searchFailed(event)
       }
-      if (done || pending.length > 4_000_000) throw unsupportedSearch()
+      if (done) throw unsupportedSearch()
     }
   } finally {
     await reader.cancel().catch(() => undefined)
@@ -110,7 +144,7 @@ export async function nativeSearch({ api, baseURL, headers, model }, request, si
     const response = await post(root + '/models/' + encodeURIComponent(model) + ':generateContent', {
       contents: [{ role: 'user', parts: [{ text: prompt }] }], tools: [{ google_search: {} }]
     })
-    const result = await response.json()
+    const result = await boundedJson(response)
     const metadata = result.candidates?.[0]?.groundingMetadata
     if (!metadata?.webSearchQueries?.length && !metadata?.groundingChunks?.length) throw unsupportedSearch()
     return sources((metadata.groundingChunks ?? []).map(chunk => ({ url: chunk.web?.uri, title: chunk.web?.title })))
@@ -119,7 +153,7 @@ export async function nativeSearch({ api, baseURL, headers, model }, request, si
     const endpoint = root.endsWith('/v1') ? root + '/messages' : root + '/v1/messages'
     const response = await post(endpoint, { model, max_tokens: 1536, messages: [{ role: 'user', content: prompt }],
       tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: 1 }] })
-    const result = await response.json()
+    const result = await boundedJson(response)
     const blocks = (result.content ?? []).filter(block => block.type === 'web_search_tool_result')
     if (!blocks.length || blocks.some(block => !Array.isArray(block.content))) throw unsupportedSearch()
     return sources(blocks.flatMap(block => block.content.filter(item => item.type === 'web_search_result')))

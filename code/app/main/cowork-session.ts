@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process'
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto'
 import { readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -42,7 +43,7 @@ interface PluginGrant {
   fetchedAt?: number
   tickets: Record<string, unknown>
 }
-interface PluginStatusQueue { device: string, profile: string, snapshots: CoworkPluginStatus[] }
+interface PluginStatusQueue { device: string, profile: string, snapshots: (CoworkPluginStatus & { computerName?: string, profileKind?: ProfileKind })[] }
 interface StoredSession {
   issuer: string
   origin: string
@@ -138,6 +139,36 @@ export function problemActionUrl(payload: any, origin: string): string | undefin
   } catch { return undefined }
 }
 
+/** How much of a refusal's body Fig reads: Cowork's errors are small (audit F-7). */
+export const errorBodyLimit = 64 * 1024
+
+/**
+ * A response body read up to `limit` bytes; past that the rest is cancelled at the source and undefined is returned,
+ * so an oversized error body is never buffered whole (audit F-7).
+ */
+export async function readLimited(response: Response, limit = errorBodyLimit): Promise<Buffer | undefined> {
+  if (!response.body) return Buffer.alloc(0)
+  const reader = response.body.getReader()
+  const chunks: Uint8Array[] = []
+  let size = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) return Buffer.concat(chunks)
+      size += value.byteLength
+      if (size > limit) { await reader.cancel().catch(() => {}); return undefined }
+      chunks.push(value)
+    }
+  } finally { reader.releaseLock() }
+}
+
+/** A refusal's JSON, read with the same limit; undefined when it is too large or not JSON. */
+export async function boundedJson(response: Response): Promise<any> {
+  const body = await readLimited(response).catch(() => undefined)
+  if (!body) return undefined
+  try { return JSON.parse(body.toString('utf8')) } catch { return undefined }
+}
+
 /** Retry-After in milliseconds (seconds or an HTTP date), when given. */
 function retryAfter(response: Response, now: number) {
   const value = response.headers.get('retry-after')
@@ -155,6 +186,8 @@ interface RequestOptions {
   idempotencyKey?: string
   /** Read with If-None-Match and reuse the last body on 304. */
   cache?: boolean
+  /** A POST that writes nothing (confirmPreview): sent without an Idempotency-Key. */
+  read?: boolean
 }
 const digestOf = (value: string) => createHash('sha256').update(value).digest('base64url')
 const pluginGrantKey = 'plugin-grant'
@@ -171,6 +204,11 @@ export interface TeamRequestProof {
   method: string
   path: string
   bodySha256?: string
+  /**
+   * The request's raw body as UTF-8 text, sent with a confirmed action that has a body (audit F-4): main sends it to
+   * Cowork's confirm preview for the dialog's text and checks that it hashes to `bodySha256`. Never signed itself.
+   */
+  body?: string
   /** The person's own action (Cowork confirmation contract v1). Main asks the person first; see cowork-plugin-bridge.ts. */
   confirm?: { action: string, target?: string }
   /**
@@ -184,9 +222,79 @@ export interface TeamRequestProof {
  * Actions Cowork accepts only with the person's confirmation: contract v1 (PRD M02-R05, M01-R22), v1.1 (M03-R09, M02-AC09)
  * and Cowork code review 1 (IMP-141 D1, D6): the task market's own actions and the device's mobile approval switch.
  */
-export const confirmedActions = new Set(['publish', 'retier', 'split_activate', 'deliver', 'review', 'approve',
-  'claim', 'abandon', 'merge', 'repo_bind', 'decide', 'model_api', 'credential_revoke',
-  'recall', 'remind', 'reassign_reviewer', 'assign', 'extend_due', 'cancel', 'mobile_approval'])
+export const confirmedActions = new Set(['publish', 'retier', 'deliver', 'review', 'approve',
+  'claim', 'abandon', 'repo_bind', 'decide', 'model_api', 'credential_revoke',
+  'recall', 'remind', 'assign', 'extend_due', 'cancel', 'mobile_approval',
+  // Fig NOTICE 2026-12-16 (Cowork contract §10.1): the R&D shell's four new actions; merge, split_activate and
+  // reassign_reviewer went with Cowork's batch C (supplement three), with the routes Cowork deleted.
+  'score_mark', 'change_claimant', 'verify_resolve', 'reissue'])
+
+/**
+ * Which requests each confirmed action may sign (audit F-4, desktop mitigation): the operations Cowork's contract marks
+ * with that `x-cowork-confirm-action` (fig-cowork docs/contract/openapi, read 2026-12-16 from code/cowork-rdshell-a 1315e293;
+ * the server's own table is apps/control/src/auth/confirm.ts). A request naming an action is signed only when its method
+ * and path are one of these, so the dialog main shows (built from the same path) names the resource that is signed.
+ * `{name}` is one path segment. Keep in step with the contract when Cowork adds a person action.
+ */
+export const confirmRoutes: Readonly<Record<string, readonly (readonly [method: string, pattern: string])[]>> = Object.freeze({
+  // Fig NOTICE 2026-12-16, Cowork's supplement: confirming a split draft (publish) and closing the issue (deliver).
+  publish: [['POST', '/team/v1/items'], ['POST', '/team/v1/items/{itemId}/publish'], ['POST', '/team/v1/rd/split-drafts/{draftId}/confirm']],
+  retier: [['POST', '/team/v1/rd/items/{itemId}/tier']],
+  deliver: [['POST', '/team/v1/items/{itemId}/rounds'], ['POST', '/team/v1/rd/items/{itemId}/close']],
+  review: [['POST', '/team/v1/items/{itemId}/rounds/{roundId}/review'], ['POST', '/team/v1/items/{itemId}/review-agent'], ['POST', '/team/v1/items/{itemId}/prs/{prId}/review-agent']],
+  approve: [['POST', '/team/v1/approvals/{approvalId}/decision']],
+  claim: [['POST', '/team/v1/items/{itemId}/claims']],
+  abandon: [['POST', '/team/v1/items/{itemId}/claims/current/abandon']],
+  repo_bind: [['POST', '/team/v1/projects/{projectId}/repository-binding'], ['DELETE', '/team/v1/projects/{projectId}/repository-binding'],
+    ['PUT', '/team/v1/projects/{projectId}/variables/{name}'], ['DELETE', '/team/v1/projects/{projectId}/variables/{name}'],
+    ['POST', '/team/v1/projects/{projectId}/repositories'], ['DELETE', '/team/v1/projects/{projectId}/repositories/{bindingId}'],
+    ['POST', '/team/v1/projects/{projectId}/repositories/{bindingId}/default']],
+  decide: [['POST', '/team/v1/challenges/{challengeId}/resolution'], ['POST', '/team/v1/disputes/{disputeId}/decision']],
+  model_api: [['POST', '/team/v1/me/model-apis'], ['PATCH', '/team/v1/me/model-apis/{modelApiId}'], ['DELETE', '/team/v1/me/model-apis/{modelApiId}'],
+    ['POST', '/team/v1/me/model-apis/{modelApiId}/key']],
+  credential_revoke: [['POST', '/team/v1/me/plugin-credentials/{credentialId}/revoke']],
+  recall: [['POST', '/team/v1/items/{itemId}/claims/current/recall']],
+  remind: [['POST', '/team/v1/items/{itemId}/claims/current/reminders']],
+  assign: [['POST', '/team/v1/items/{itemId}/assignment']],
+  extend_due: [['POST', '/team/v1/items/{itemId}/extend-due']],
+  cancel: [['POST', '/team/v1/items/{itemId}/cancel']],
+  mobile_approval: [['PUT', '/team/v1/me/device/mobile-approval']],
+  // The contract does not mark these four yet (batch B); their operations as of code/cowork-rdshell-a 1315e293.
+  score_mark: [['PUT', '/team/v1/projects/{projectId}/issues/{issueNumber}/scoring']],
+  change_claimant: [['POST', '/team/v1/rd/items/{itemId}/claimant']],
+  verify_resolve: [['POST', '/team/v1/rd/items/{itemId}/verification']],
+  reissue: [['POST', '/team/v1/rd/items/{itemId}/reissue']]
+})
+
+/** What a confirmed request acts on, read from its own path: the matched contract route and its path ids in order. */
+export interface ConfirmResource {
+  route: string
+  ids: { name: string, value: string }[]
+}
+
+/**
+ * The resource a confirmed request acts on, or undefined when `method` and `path` (the pathname, no query) are not one
+ * of `action`'s contract routes: such a request is never signed (CONFIRM_TARGET_MISMATCH).
+ */
+export function confirmationResource(action: string, method: string, path: string): ConfirmResource | undefined {
+  const routes = Object.hasOwn(confirmRoutes, action) ? confirmRoutes[action] : undefined
+  const segments = path.split('/')
+  for (const [routeMethod, route] of routes ?? []) {
+    if (routeMethod !== method) continue
+    const pattern = route.split('/')
+    if (pattern.length !== segments.length) continue
+    const ids: ConfirmResource['ids'] = []
+    const matched = pattern.every((piece, index) => {
+      const segment = segments[index]
+      if (!piece.startsWith('{')) return piece === segment
+      if (!/^[A-Za-z0-9._~%:@!$&'()*+,;=-]{1,200}$/.test(segment) || /^\.+$/.test(segment)) return false
+      ids.push({ name: piece.slice(1, -1), value: segment })
+      return true
+    })
+    if (matched) return { route, ids }
+  }
+  return undefined
+}
 
 /**
  * `x-cowork-confirm`: the device key's signature over the confirmed action, bound to the same time and nonce as the
@@ -227,20 +335,91 @@ function teamRequest(value: TeamRequestProof, origin: string) {
     (value.bodySha256 !== undefined && (typeof value.bodySha256 !== 'string' || !/^[\w-]{43}$/.test(value.bodySha256))))
     throw new Error('COWORK_TEAM_REQUEST')
   const confirm = value.confirm
-  // The target is display only (main's dialog, edition-controller.ts confirmationTarget) and optional; it is not signed.
+  // The plugin's target is a note in main's dialog only (edition-controller.ts confirmationTarget) and optional; it is not
+  // signed. What is signed must be one of the action's contract routes; the dialog names that route's resource (audit F-4).
   if (confirm !== undefined && (typeof confirm?.action !== 'string' || !confirmedActions.has(confirm.action) ||
     (confirm.target !== undefined && typeof confirm.target !== 'string')))
     throw new Error('COWORK_TEAM_REQUEST')
   if (value.renew !== undefined && value.renew !== true) throw new Error('COWORK_TEAM_REQUEST')
+  // A body is only for the confirm preview, and only as the very bytes whose digest is signed (audit F-4).
+  if (value.body !== undefined && (!confirm || typeof value.body !== 'string' || value.body.length > maxConfirmBody ||
+    value.bodySha256 !== digestOf(value.body))) throw new Error('COWORK_TEAM_REQUEST')
+  const resource = confirm ? confirmationResource(confirm.action, value.method, target.pathname) : undefined
+  if (confirm && !resource) throw new Error('CONFIRM_TARGET_MISMATCH')
   return { method: value.method, path: target.pathname, digest: value.bodySha256 ?? digestOf(''), bodySha256: value.bodySha256,
-    ...confirm ? { action: confirm.action } : {}, renew: value.renew === true }
+    ...confirm ? { action: confirm.action, resource } : {}, renew: value.renew === true }
 }
+
+/** The largest body a confirmed request may bring for the preview: base's own request limit (1 MiB). */
+export const maxConfirmBody = 1_048_576
+
+/** Where a confirmed request is checked before main asks the person (cowork-plugin-bridge.ts): the same rules as signing. */
+const checkOrigin = 'https://cowork.invalid'
+
+/** What main signs for a confirmed request and asks Cowork's confirm preview about (audit F-4). */
+export interface SignedConfirmation {
+  method: string
+  /** The pathname, no query: as signed. */
+  path: string
+  resource: ConfirmResource
+  /** The signed body digest; none for a request without a body (signed `-`). */
+  bodySha256?: string
+  /** The raw body whose digest that is. */
+  body?: string
+}
+
+/**
+ * A request naming a person's action, checked as authorize will check it: its action, the plugin's display note and what
+ * will be signed. Throws COWORK_TEAM_REQUEST for a malformed request, or one with a body digest but not the body itself
+ * (the preview needs it), and CONFIRM_TARGET_MISMATCH when the method and path are not one of the action's routes, so
+ * nothing is asked about that could not be signed.
+ */
+export function teamConfirmation(value: TeamRequestProof): { action: string, target?: string } & SignedConfirmation {
+  const checked = teamRequest(value, checkOrigin)
+  if (!checked.action || !checked.resource || (checked.bodySha256 !== undefined && value.body === undefined)) throw new Error('COWORK_TEAM_REQUEST')
+  return { action: checked.action, ...typeof value.confirm?.target === 'string' ? { target: value.confirm.target } : {},
+    method: checked.method, path: checked.path, resource: checked.resource,
+    ...checked.bodySha256 !== undefined ? { bodySha256: checked.bodySha256, body: value.body } : {} }
+}
+
+/** Cowork's text for a confirmation dialog (contract confirmPreview): the action it will check and the digest it saw. */
+export interface ConfirmPreview {
+  action: string
+  operationId: string
+  /** The body's SHA-256 (base64url) as Cowork read it, `-` without a body. */
+  bodySha256: string
+  title: string
+  lines: { label: string, value: string }[]
+}
+
+const previewText = (value: unknown, limit: number) => typeof value === 'string' && value.trim() && value.length <= limit &&
+  !/[\p{Cc}\p{Cf}]/u.test(value) ? value : undefined
+
+/** Cowork's preview answer, checked; throws COWORK_CONFIRM_PREVIEW on any other shape. */
+export function confirmPreviewOf(value: any): ConfirmPreview {
+  const action = typeof value?.action === 'string' && confirmedActions.has(value.action) ? value.action : undefined
+  const operationId = typeof value?.operationId === 'string' && /^[A-Za-z][\w]{0,99}$/.test(value.operationId) ? value.operationId : undefined
+  const bodySha256 = typeof value?.bodySha256 === 'string' && /^(?:[\w-]{43}|-)$/.test(value.bodySha256) ? value.bodySha256 : undefined
+  const title = previewText(value?.title, 100)
+  const lines = Array.isArray(value?.lines) && value.lines.length <= 20 ? value.lines.map((item: any) => {
+    const label = previewText(item?.label, 40), text = previewText(item?.value, 500)
+    return label && text ? { label, value: text } : undefined
+  }) : undefined
+  if (!action || !operationId || !bodySha256 || !title || !lines || lines.some((item: unknown) => !item)) throw new Error('COWORK_CONFIRM_PREVIEW')
+  return { action, operationId, bodySha256, title, lines }
+}
+
+const confirmPreviewPath = teamApi + 'confirm-preview'
+
+/** Main refused to sign without asking: Cowork's preview failed or does not match (the bridge answers 422, audit F-4). */
+export class ConfirmPreviewRefused extends Error { constructor(readonly reason: string) { super('CONFIRM_PREVIEW_REFUSED') } }
+
 
 /**
  * Cowork's organization model proxy (Desktop contract §8): main's loopback forwarder (cowork-model-forwarder.ts) signs
  * each DSH call to these paths exactly as a /team/v1 request, over the body bytes it then sends unchanged.
  */
-export const modelProxyRoutes: Readonly<Record<string, 'GET' | 'POST'>> = Object.freeze({
+const modelProxyRoutes: Readonly<Record<string, 'GET' | 'POST'>> = Object.freeze({
   '/model/v1/models': 'GET', '/model/v1/responses': 'POST', '/model/v1/chat/completions': 'POST', '/model/v1/messages': 'POST' })
 
 /** Gemini's streaming call (Cowork #346): the model reference (`org:…`, with its colons) is part of the path. */
@@ -278,12 +457,42 @@ function coworkIdentity(account: any, origin: string): CoworkIdentity {
   return identity
 }
 
+export type ProfileKind = 'release' | 'test' | 'development'
+/** What Fig tells Cowork about this device: Admin's label, the macOS computer name, and whether this is a development Profile
+ * (a development or verification build, or an isolated data directory). */
+export interface DeviceFacts { label?: string, computerName?: string, development?: boolean }
+/** The computer name as sent: control characters dropped, trimmed, at most 64 characters; empty means none. */
+export const deviceComputerName = (name: string) => Array.from(name.replace(/\p{Cc}/gu, '').trim()).slice(0, 64).join('').trim() || undefined
+/** macOS 电脑名称 (System Settings › General › About › Name), as read for DeviceFacts; none elsewhere or when it cannot be read. */
+export const macComputerName = () => process.platform !== 'darwin' ? Promise.resolve(undefined) : new Promise<string | undefined>(resolve =>
+  execFile('/usr/sbin/scutil', ['--get', 'ComputerName'], { timeout: 2_000, encoding: 'utf8' }, (error, stdout) => resolve(error ? undefined : stdout)))
+
 /** Fig's side of the desktop API. The Cowork service owns authorization and verifies every signed proof. */
 export class CoworkSession {
   private pending: Promise<unknown> = Promise.resolve()
 
   constructor(private readonly connection: CoworkConnection, private readonly vault: Vault,
-    private readonly fetcher = fetch, private readonly now = Date.now, private readonly deviceLabel?: string) {}
+    private readonly fetcher = fetch, private readonly now = Date.now, private readonly device: DeviceFacts = {}) {
+    this.testChannel = connection.pluginChannel === 'test'
+  }
+
+  /** Lab plugins (channel test) are trusted; changed by the 开发版插件 switch, effective at the next DSH start. */
+  private testChannel: boolean
+  get pluginTestChannel() { return this.testChannel }
+  /** Turns the test channel on or off; only where the connection file offers it. Off drops a cached manifest with test keys. */
+  setPluginTestChannel(on: boolean) {
+    const next = on && this.connection.testChannelOffered === true
+    // A cached manifest's ETag belongs to the other channel's answer.
+    if (next !== this.testChannel) this.etags.clear()
+    this.testChannel = next
+  }
+  /** Contract M01DeviceRegister / M03DeviceStatusReport (NOTICE 2026-12-13): the computer name when read, and which Profile this is. */
+  private deviceReport(): { computerName?: string, profileKind: ProfileKind } {
+    const computerName = this.device.computerName && deviceComputerName(this.device.computerName)
+    return { ...computerName ? { computerName } : {}, profileKind: this.device.development ? 'development' : this.testChannel ? 'test' : 'release' }
+  }
+  /** Asks Cowork for the test channel on the manifest and package downloads (NOTICE 2026-12-13); none means release. */
+  private get channelHeaders(): Record<string, string> { return this.testChannel ? { 'x-fig-plugin-channel': 'test' } : {} }
 
   /** The timeout covers reading the body too: a package download gets longer than an API call. */
   private async transport(url: URL, init: RequestInit, timeout = 10_000): Promise<Response> {
@@ -298,12 +507,12 @@ export class CoworkSession {
   private readonly etags = new Map<string, { etag: string, body: unknown }>()
 
   private async request(path: string, grant: Pick<CoworkGrant, 'access'>, body?: object, options: RequestOptions = {}): Promise<any> {
-    const key = body ? options.idempotencyKey ?? randomUUID() : undefined
+    const key = body && !options.read ? options.idempotencyKey ?? randomUUID() : undefined
     const cached = options.cache ? this.etags.get(path) : undefined
     for (let attempt = 0; ; attempt++) {
       const response = await this.transport(new URL(path, this.connection.origin), {
         method: body ? 'POST' : 'GET',
-        headers: { authorization: 'Bearer ' + grant.access, ...body ? { 'content-type': 'application/json', 'idempotency-key': key! } : {},
+        headers: { authorization: 'Bearer ' + grant.access, ...body ? { 'content-type': 'application/json' } : {}, ...key ? { 'idempotency-key': key } : {},
           ...cached ? { 'if-none-match': cached.etag } : {}, ...options.headers, ...options.proof?.() },
         ...body ? { body: JSON.stringify(body) } : {}
       })
@@ -314,7 +523,7 @@ export class CoworkSession {
         if (options.cache && etag && /^(?:W\/)?"[!#-~]{0,256}"$/.test(etag)) this.etags.set(path, { etag, body: structuredClone(value) })
         return value
       }
-      const payload = await response.json().catch(() => undefined)
+      const payload = await boundedJson(response)
       const code = problemCode(payload)
       const wait = retryAfter(response, this.now())
       if (attempt === 0 && options.proof && proofRetry.has(code)) continue
@@ -323,8 +532,16 @@ export class CoworkSession {
         if (deviceGone.has(code)) await this.markDeviceStale()
         throw new CoworkAuthorizationExpired(code, problemReason(payload))
       }
+      // An explicit restriction (audit F-1): the offline grant and its job tickets must not outlive it, so an offline
+      // start or Retry cannot bring the team workbench back. The next successful online check records a new grant.
+      if (response.status === 403) await this.dropForbiddenGrant(code)
       throw new CoworkApiError(code, problemReason(payload), wait, response.status, problemActionUrl(payload, this.connection.origin))
     }
+  }
+
+  /** A 403 naming one of the shownForbidden restrictions clears the offline plugin grant (with its job tickets). */
+  private async dropForbiddenGrant(code: string) {
+    if (shownForbidden.has(code)) await this.vault.clear(pluginGrantKey)
   }
 
   /** Keeps the Profile, drops what Cowork no longer trusts; the next sign-in registers a new key (readCurrent). */
@@ -380,7 +597,7 @@ export class CoworkSession {
     }
     // label: what Cowork's Admin lists the device as (contract M01DeviceRegister, at most 64 characters).
     const registration = await this.request(desktopApi + '/devices', grant, { profile: pending.profile, publicKey: pending.publicKey,
-      ...this.deviceLabel ? { label: this.deviceLabel.slice(0, 64) } : {} })
+      ...this.device.label ? { label: this.device.label.slice(0, 64) } : {}, ...this.deviceReport() })
     if (!id(registration?.id) || registration.id === '.' || registration.id === '..') throw new Error('COWORK_DEVICE')
     // The pre-contract fixture only returned id. A legacy device obtains its first credential through the renewal route.
     const device = { ...pending, id: registration.id, ...decisionTrust(registration),
@@ -512,7 +729,7 @@ export class CoworkSession {
     const cached = await this.vault.read<PluginGrant>(pluginGrantKey)
     if (cached?.device !== device.id || cached.profile !== device.profile || cached.identity.member !== device.member ||
       cached.identity.organization?.id !== device.tenant) return undefined
-    if (this.connection.pluginChannel !== 'test' && cached.manifest?.trustedKeys.some(key => key.channel === 'test')) {
+    if (!this.testChannel && cached.manifest?.trustedKeys.some(key => key.channel === 'test')) {
       const restricted = { ...cached, manifest: undefined, fetchedAt: undefined, tickets: {} }
       await this.vault.save(pluginGrantKey, restricted)
       return restricted
@@ -553,14 +770,14 @@ export class CoworkSession {
           stored = active.stored
           const path = desktopApi + '/plugin-group'
           const signer = device
-          const raw = await this.request(path, stored.grant, undefined, { cache: true, proof: () => deviceProof(signer, 'GET', path, digestOf(''), this.now()) })
+          const raw = await this.request(path, stored.grant, undefined, { cache: true, headers: this.channelHeaders, proof: () => deviceProof(signer, 'GET', path, digestOf(''), this.now()) })
           observedVersion = Math.max(observedVersion, readGrantVersion(raw?.grantVersion) ?? 0, identity.grantVersion ?? 0)
           cached = await this.cachedPluginGrant(device)
           if (!cached || observedVersion > cached.version) {
             cached = { device: device.id, profile, version: observedVersion, identity, tickets: {} }
             await this.vault.save(pluginGrantKey, cached)
           }
-          const manifest = readCoworkManifest(raw, this.connection.origin, this.connection.pluginChannel === 'test')
+          const manifest = readCoworkManifest(raw, this.connection.origin, this.testChannel)
           if (identity.grantVersion !== observedVersion || manifest.grantVersion !== observedVersion) continue
           manifest.packages = manifest.packages.filter(item => !item.plugin || !Object.hasOwn(identity.plugins, item.plugin))
           const allowed = new Set(manifest.packages.map(item => item.plugin))
@@ -568,12 +785,13 @@ export class CoworkSession {
             fetchedAt: this.now(), tickets: Object.fromEntries(Object.entries(cached?.tickets ?? {}).filter(([plugin]) => allowed.has(plugin))) }
           await this.vault.save(pluginGrantKey, next)
           const entries = await coworkPackageEntries(home, manifest, async url => {
-            const response = await this.transport(url, { headers: { authorization: 'Bearer ' + stored.grant.access,
+            const response = await this.transport(url, { headers: { authorization: 'Bearer ' + stored.grant.access, ...this.channelHeaders,
               ...deviceProof(device, 'GET', url.pathname, digestOf(''), this.now()) } }, packageTimeout)
             if (response.status === 401 || response.status === 403) {
-              const code = problemCode(await response.json().catch(() => undefined))
+              const code = problemCode(await boundedJson(response))
               // As request() does: a revoked device registers a new key at the next sign-in.
               if (deviceGone.has(code)) await this.markDeviceStale()
+              if (response.status === 403) await this.dropForbiddenGrant(code)
               if (response.status === 401 || ['device_revoked', 'unauthenticated', 'not_member'].includes(code)) throw new CoworkDownloadAuthorizationExpired()
             }
             if (!response.ok) throw new Error('COWORK_PACKAGE_MISSING')
@@ -603,6 +821,26 @@ export class CoworkSession {
       const checked = teamRequest(request, this.connection.origin)
       if (checked.action && !confirmed) throw new Error('COWORK_CONFIRM_DECLINED')
       return this.authorize(profile, checked)
+    })
+  }
+
+  /**
+   * Cowork's text for the dialog about a request main is about to sign (contract confirmPreview, audit F-4): read only,
+   * signed like any team request. A credential Cowork ended early is renewed once. Errors as `request` throws them.
+   */
+  confirmPreview(profile: string, signed: Pick<SignedConfirmation, 'method' | 'path' | 'body'>): Promise<ConfirmPreview> {
+    return this.serialize(async () => {
+      const payload = { method: signed.method, path: signed.path, ...signed.body !== undefined ? { body: signed.body } : {} }
+      const digest = digestOf(JSON.stringify(payload))
+      for (let renew = false; ; renew = true) {
+        const proof = await this.authorize(profile, { method: 'POST', path: confirmPreviewPath, digest, renew })
+        try { return confirmPreviewOf(await this.request(confirmPreviewPath, { access: '' }, payload, { headers: proof.headers, read: true })) }
+        catch (error) {
+          if (!renew && error instanceof CoworkAuthorizationExpired && error.message === 'plugin_credential_expired') continue
+          if (error instanceof CoworkAuthorizationExpired) await this.vault.clear(pluginGrantKey)
+          throw error
+        }
+      }
     })
   }
 
@@ -681,31 +919,36 @@ export class CoworkSession {
     })
   }
 
-  reportPlugins(profile: string, snapshot?: CoworkPluginStatus): Promise<void> {
+  /** Sends the queued status snapshots; returns how many Cowork took and the ones it refused (each dropped). */
+  reportPlugins(profile: string, snapshot?: CoworkPluginStatus): Promise<{ sent: number, refused: string[] }> {
     return this.serialize(async () => {
+      const result = { sent: 0, refused: [] as string[] }
       const { device, stored } = await this.activeDevice(profile)
-      if (!await this.cachedPluginGrant(device)) return
+      if (!await this.cachedPluginGrant(device)) return result
       const key = 'plugin-status'
       const previous = await this.vault.read<PluginStatusQueue>(key)
       const snapshots = previous?.device === device.id && previous.profile === profile ? previous.snapshots : []
-      if (snapshot?.profile === profile) snapshots.push(snapshot)
+      // The device fields go in when queued: a retried snapshot sends the same body under its idempotency key.
+      if (snapshot?.profile === profile) snapshots.push({ ...snapshot, ...this.deviceReport() })
       const queue = { device: device.id, profile, snapshots: snapshots.slice(-20) }
-      if (!queue.snapshots.length) return
+      if (!queue.snapshots.length) return result
       await this.vault.save(key, queue)
       for (const item of [...queue.snapshots]) {
         const path = desktopApi + '/devices/' + encodeURIComponent(device.id) + '/status'
         // One snapshot is one intent: profile, DSH start and sequence name it (contract C03-03).
         try { await this.request(path, stored.grant, item, { idempotencyKey: `${item.profile}:${item.dshGeneration}:${item.sequence}`,
-          proof: () => deviceProof(device, 'POST', path, digestOf(JSON.stringify(item)), this.now()) }) }
+          proof: () => deviceProof(device, 'POST', path, digestOf(JSON.stringify(item)), this.now()) }); result.sent++ }
         catch (error) {
           if (error instanceof CoworkAuthorizationExpired && error.message !== 'proof_invalid' && error.message !== 'clock_skew') await this.vault.clear(pluginGrantKey)
           // Cowork refused this snapshot itself (a 4xx other than 429): sending it again would hold back every later one.
           const refused = error instanceof CoworkApiError && error.status !== undefined && error.status >= 400 && error.status < 500 && error.status !== 429
           if (!refused) throw error
+          result.refused.push(`${error.status} ${error.code}`)
         }
         queue.snapshots.shift()
         await this.vault.save(key, queue)
       }
+      return result
     })
   }
 

@@ -4,6 +4,7 @@ import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { prepareDshCache } from './dsh-cache.mjs'
+import { spawnTimed } from './lib/timed-child.mjs'
 import { dshReleasePattern } from '../harness/shared/dsh-range.ts'
 
 // Verifies a DSH release for Fig: locks its dependency tree as resolved today (work/dsh-candidates/), installs it the
@@ -14,8 +15,8 @@ import { dshReleasePattern } from '../harness/shared/dsh-range.ts'
 // upstream fixes; it is verified and accepted the same way. Packaging runs it for a new npm latest (scripts/package-flow.mjs).
 //
 //   npm run dsh:verify                 npm's current latest, interface and isolated smoke tests only
-//   npm run dsh:verify -- 0.2.2-rc.1 --real --accept
-//   npm run dsh:verify -- 0.2.2-rc.5 --refresh --real --accept
+//   npm run dsh:verify -- <version> --real --accept
+//   npm run dsh:verify -- <version> --refresh --real --accept
 
 const code = fileURLToPath(new URL('..', import.meta.url))
 const listPath = join(code, 'harness/dsh-versions.json')
@@ -30,9 +31,21 @@ const isolated = ['directory-settings-smoke', 'attention-native-smoke', 'activit
   'package-standalone-smoke',
   // The packages in this DSH's own Web profile without Fig's shell, in the local Google Chrome (distribution step 2).
   'official-web-smoke']
-const withEvidence = new Set(isolated.filter(test => test !== 'stale-cookie-smoke'))
+// Offline smokes over Fig's own features that DSH 0.3.0-rc.2 broke while the lists above passed (settings closed by
+// onboarding, the Session panel taking the workbench's place, plugin engines ranges, CSS module class names, the
+// cross-site fence on another Mac's frame, queued messages kept after a stop). Each takes a new evidence folder.
+const broad = ['side-chat-smoke', 'queue-native-smoke', 'devices-smoke', 'device-open-smoke', 'profile-team-smoke', 'cowork-edition-smoke',
+  'cowork-plugin-failure-smoke', 'brand-orange-smoke', 'subscription-usage-smoke', 'third-party-licenses-smoke', 'profile-migration-smoke',
+  'handoff-native-smoke', 'transcript-reading-smoke', 'task-display-smoke', 'workbench-jobs-smoke', 'workbench-agent-actions-smoke',
+  'openai-api-catalog-smoke',
+  // Code review 16: the other offline workbench smokes (they read DSH's Session panel and diff views) and the
+  // experimental plugin switches, which a DSH release can move.
+  'workbench-align-smoke', 'workbench-ci-smoke', 'workbench-discovery-smoke', 'workbench-extension-smoke', 'workbench-outputs-smoke',
+  'workbench-review-worktree-smoke', 'workbench-recovery-smoke', 'plugin-toggle-smoke', 'next-step-smoke']
+const withEvidence = new Set([...isolated.filter(test => test !== 'stale-cookie-smoke'), ...broad])
 // Real Grok tests use the current Grok CLI login and take several minutes each.
-const real = ['grok-subscription-smoke', 'copy-smoke', 'next-step-smoke']
+// next-step-smoke moved to broad in code review 16: it runs on a synthetic model, offline.
+const real = ['grok-subscription-smoke', 'copy-smoke']
 
 const args = process.argv.slice(2)
 const withReal = args.includes('--real')
@@ -61,16 +74,17 @@ await writeFile(join(candidateLock, 'package.json'), JSON.stringify({ name: '@lo
 await run('npm', ['install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: candidateLock })
 process.env.FIG_DSH_CANDIDATE_LOCK = candidateLock
 const env = { ...process.env, FIG_DSH_CANDIDATE: version, FIG_DSH_CANDIDATE_LOCK: candidateLock }
-/** Runs one command, echoing its output; resolves with the exit code and the output tail. */
-function step(command, commandArgs) {
-  return new Promise(resolve => {
-    const child = spawn(command, commandArgs, { cwd: code, env })
-    let output = ''
-    const keep = chunk => { output = (output + chunk).slice(-4000); process.stdout.write(chunk) }
-    child.stdout.on('data', keep)
-    child.stderr.on('data', keep)
-    child.on('close', status => resolve({ passed: status === 0, tail: output.trim().split('\n').slice(-12).join('\n') }))
-  })
+/** Runs one command, echoing its output; resolves with the exit code and the output tail. Past `timeoutMs` the command
+ * and what it started are ended and the step fails, so the run goes on and still writes its report (code review 16). */
+async function step(command, commandArgs, timeoutMs = 20 * 60_000) {
+  const { child, done } = spawnTimed(command, commandArgs, { cwd: code, env }, { timeoutMs })
+  let output = ''
+  const keep = chunk => { output = (output + chunk).slice(-4000); process.stdout.write(chunk) }
+  child.stdout?.on('data', keep)
+  child.stderr?.on('data', keep)
+  const { status, timedOut } = await done
+  const tail = output.trim().split('\n').slice(-12).join('\n')
+  return { passed: status === 0 && !timedOut, tail: timedOut ? `Timed out after ${Math.round(timeoutMs / 60_000)} min\n${tail}` : tail }
 }
 
 console.log(`Verifying DSH ${version} (verified: ${list.verified.join(', ')})`)
@@ -85,12 +99,12 @@ const build = cache.passed ? await step('npm', ['run', 'build']) : { passed: fal
 results.push({ test: 'build', ...build })
 if (build.passed) {
   await mkdir(evidence, { recursive: true })
-  for (const test of [...quick, ...isolated, ...(withReal ? real : [])]) {
+  for (const test of [...quick, ...isolated, ...broad, ...(withReal ? real : [])]) {
     console.log(`\n== ${test}`)
     // The first launch of a candidate may still install its locked runtime (npm ci); a timeout of the first test gets
     // one more try.
-    let result = await step('node', [...(['package-standalone-smoke', 'official-web-smoke'].includes(test) ? ['--import', 'tsx'] : []), `tests/${test}.mjs`, ...(real.includes(test) ? ['--real'] : []),
-      ...(withEvidence.has(test) ? [`--evidence=${join(evidence, test)}`] : [])])
+    let result = await step('node', [...(['package-standalone-smoke', 'official-web-smoke', 'plugin-compat-smoke', ...broad].includes(test) ? ['--import', 'tsx'] : []), `tests/${test}.mjs`, ...(real.includes(test) ? ['--real'] : []),
+      ...(withEvidence.has(test) ? [`--evidence=${join(evidence, test)}`] : [])], real.includes(test) ? 40 * 60_000 : 20 * 60_000)
     if (!result.passed && test === quick[0]) result = await step('node', [`tests/${test}.mjs`])
     results.push({ test, ...result })
   }

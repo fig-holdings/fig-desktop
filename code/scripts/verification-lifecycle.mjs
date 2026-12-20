@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, realpath, lstat, rm, writeFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { mkdir, mkdtemp, readdir, readFile, realpath, lstat, rm, writeFile } from 'node:fs/promises'
 import { resolve, join, dirname } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -28,6 +29,40 @@ export function servicePid(app) {
 /** An app's own process plus, when known, the DSH service and its process group. */
 export const appProcesses = (pid, service) => service ? [pid, service, -service] : [pid]
 
+/**
+ * Stops every background DSH (app/main/dsh-host.ts) that a verification profile's records name. Such a DSH writes its
+ * output to a file and so outlives a Fig that a failed test ended abruptly. Records are `<DSH home>/fig/host/dsh.json`
+ * anywhere under `profile` up to `depth` folders down (a moved data folder included). A record's process group gets
+ * SIGTERM, then SIGKILL after `timeout` ms, only when that process's command line names the profile: a record can
+ * name a pid that has since been reused, or a stand-in record this test's own process. Returns the pids signalled.
+ * @param {string} profile
+ * @param {{ depth?: number, timeout?: number }} [options]
+ */
+export async function stopRecordedDsh(profile, { depth = 4, timeout = 5000 } = {}) {
+  const roots = [...new Set([resolve(profile), await realpath(profile).catch(() => resolve(profile))])]
+  const records = []
+  const walk = async (dir, level) => {
+    records.push(join(dir, 'fig/host/dsh.json'))
+    if (level >= depth) return
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
+    for (const entry of entries) if (entry.isDirectory() && entry.name !== 'node_modules' && entry.name !== '.git') await walk(join(dir, entry.name), level + 1)
+  }
+  await walk(roots[0], 0)
+  const stopped = []
+  for (const path of records) {
+    const record = await readFile(path, 'utf8').then(JSON.parse, () => undefined)
+    const pid = record?.pid
+    if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid || stopped.includes(pid)) continue
+    let command = ''
+    try { command = execFileSync('ps', ['-ww', '-o', 'command=', '-p', String(pid)], { encoding: 'utf8' }) } catch { continue }
+    if (!roots.some(root => command.includes(root))) continue
+    try { process.kill(-pid, 'SIGTERM') } catch { continue }
+    stopped.push(pid)
+    if (!await exited([-pid], timeout)) try { process.kill(-pid, 'SIGKILL') } catch {}
+  }
+  return stopped
+}
+
 /** Own only a freshly created profile; reused directories are never cleanup targets. */
 export async function profileLifecycle({ evidence, prefix, reuse, reportName = `${prefix}lifecycle.json`, retainForReuse = false, timeout = 5000 }) {
   await mkdir(evidence, { recursive: true })
@@ -56,6 +91,8 @@ export async function profileLifecycle({ evidence, prefix, reuse, reportName = `
       closed.add(app)
     },
     async finish(passed = false) {
+      // A background DSH outlives a Fig that ended abruptly; none of this profile's is left running after the test.
+      await stopRecordedDsh(profile)
       const report = { profile, outcome: passed ? 'passed' : 'failed', disposition: 'retained', reason: '' }
       if (!passed) report.reason = 'test-failed-or-incomplete'
       else if (reuse || retainForReuse) report.reason = 'explicit-reuse'

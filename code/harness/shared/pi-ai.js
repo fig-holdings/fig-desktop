@@ -39,6 +39,17 @@ export const noStoredAuth = {
 }
 
 /**
+ * The request-image limits of a resolved pi-ai profile, at the values DSH's llm-pi-ai config gives a route that sets
+ * none (DSH 0.3: maxImageBytes, formerly requestImageMaxBytes; requestImageBudgetCount, maxRequestImages and
+ * imageOffloadCountQuantum are new). The profile is built here, not by DSH's config, so none of them is filled in: a
+ * missing one makes every image request fail ("maxImageBytes must be a positive integer").
+ */
+export const imageLimits = Object.freeze({
+  maxRequestImageBytes: 20 * 1024 * 1024, maxRequestImages: 50, imageOffloadCountQuantum: 10, requestImageBudgetCount: 20,
+  requestImagePixelBudget: 2048 * 2048, maxImageBytes: 1024 * 1024
+})
+
+/**
  * The PiAiAdapter profiles for one provider route serving `models`. `call(method)` sends a request through pi-ai's
  * protocol for a model; the API key pi-ai passes along is the token the adapter's `resolveApiKey` returned.
  * @param {{ provider: string, displayName: string, baseUrl: string, models: any[], call: (method: 'stream' | 'streamSimple') => Function,
@@ -52,7 +63,6 @@ export function piProfiles({ provider, displayName, baseUrl, models, call, retry
   }
   return new Map([[provider, {
     provider, displayName, piProvider, retryPolicy, headers, modelErrors: new Map(),
-    configuredMaxTokens: new Map(), streamIdleTimeoutMs, maxRequestImageBytes: 20 * 1024 * 1024,
-    requestImagePixelBudget: 2048 * 2048, requestImageMaxBytes: 1024 * 1024
+    configuredMaxTokens: new Map(), streamIdleTimeoutMs, ...imageLimits
   }]])
 }

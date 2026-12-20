@@ -1,6 +1,7 @@
 // Runs desktop smokes one after another against the current build: `node tests/run-smokes.mjs desktop error …`
-// runs tests/<name>-smoke.mjs for each name, stops at the first failure and prints each result.
-import { spawn } from 'node:child_process'
+// runs tests/<name>-smoke.mjs for each name, stops at the first failure and prints each result. A smoke past 20 minutes
+// (FIG_SMOKE_TIMEOUT_MIN) is ended with what it started and counts as a failure (code review 16).
+import { spawnTimed } from '../scripts/lib/timed-child.mjs'
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
@@ -10,14 +11,15 @@ const files = names.map(name => fileURLToPath(new URL(`./${name}-smoke.mjs`, imp
 const missing = names.filter((_, index) => !existsSync(files[index]))
 if (missing.length) throw new Error('No such smoke: ' + missing.join(', '))
 
+const timeoutMs = Number(process.env.FIG_SMOKE_TIMEOUT_MIN || 20) * 60_000
 const results = []
 for (const [index, name] of names.entries()) {
   const started = Date.now()
-  const code = await new Promise(resolve => spawn(process.execPath, [files[index]], { stdio: 'inherit' }).on('close', resolve))
+  const { status: code, timedOut } = await spawnTimed(process.execPath, [files[index]], { stdio: 'inherit' }, { timeoutMs }).done
   const seconds = Math.round((Date.now() - started) / 1000)
-  results.push(`${code === 0 ? 'PASS' : 'FAIL'}  ${name}  ${seconds}s`)
+  results.push(`${code === 0 && !timedOut ? 'PASS' : 'FAIL'}  ${name}  ${seconds}s${timedOut ? ' (timed out)' : ''}`)
   console.log(`\n[smokes] ${results.at(-1)}\n`)
-  if (code !== 0) break
+  if (code !== 0 || timedOut) break
 }
 console.log('[smokes] ' + results.length + '/' + names.length + ' run\n' + results.map(line => '  ' + line).join('\n'))
 const skipped = names.slice(results.length)

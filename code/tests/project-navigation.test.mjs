@@ -4,6 +4,7 @@ import { readdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { colors, icons, validAppearance, recentSessions, sessionState } from '../harness/project-navigation/model.js'
 import { appearanceStore } from '../harness/project-navigation/store.js'
+import { groupKeys } from '../harness/project-navigation/client-devices.js'
 import { tempDir } from './helpers/temp-dir.mjs'
 
 test('project appearance accepts only built-in icons and colors', () => {
@@ -45,4 +46,9 @@ test('a corrupted appearance file is set aside and saving works again', async t 
   const aside=(await readdir(dir)).filter(name => name.startsWith('appearance.json.corrupt-'))
   assert.equal(aside.length,1)
   assert.equal(await readFile(join(dir,aside[0]),'utf8'),'broken')
+})
+
+test('another Mac\'s groups in folders of one name keep keys of their own', () => {
+  const groups = [{ device: 'd', label: 'app', sessions: [] }, { device: 'd', sessions: [] }, { device: 'd', label: 'app', sessions: [] }, { device: 'd', label: 'web', sessions: [] }]
+  assert.deepEqual(groupKeys(groups).map(([key]) => key), ['app', '', 'app/1', 'web'])
 })

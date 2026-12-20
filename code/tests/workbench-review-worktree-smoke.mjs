@@ -6,10 +6,10 @@
 // (移除…) are covered by tests/workbench-review-worktree.test.mjs against the real Host.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { chmod, readFile, writeFile } from 'node:fs/promises'
 import { existsSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
-import { isolatedProfile, launchFig, cleanUp } from '../scripts/isolated-fig.mjs'
+import { fakeToolsFirst, isolatedProfile, launchFig, cleanUp } from '../scripts/isolated-fig.mjs'
 import { evidenceDir, insertProbes, openWorkbench } from './helpers/fig-smoke.mjs'
 import { initRepo } from './helpers/git-fixture.mjs'
 
@@ -18,10 +18,11 @@ let fakeDir = ''
 const state = await isolatedProfile('workbench-review-worktree', { extraEnv: root => {
   fakeDir = join(root, 'fake-gh')
   return { GROK_HOME: join(root, 'grok'), GROK_AUTH_PATH: join(root, 'grok/auth.json'), CODEX_HOME: join(root, 'codex'),
-    PATH: fakeDir + ':' + process.env.PATH, FIG_FAKE_GH_STATE: join(fakeDir, 'state.json') }
+    FIG_FAKE_GH_STATE: join(fakeDir, 'state.json') }
 } })
+// The fake gh must win over a real one: Fig puts its Node.js folder (Homebrew's, beside Homebrew's gh) first on DSH's PATH.
+state.env.PATH = await fakeToolsFirst(fakeDir)
 await insertProbes(state, ['handoff-probe'])
-await mkdir(fakeDir, { recursive: true })
 await writeFile(join(fakeDir, 'gh'), `#!${process.execPath}
 const fs = require('node:fs'); const state = JSON.parse(fs.readFileSync(process.env.FIG_FAKE_GH_STATE, 'utf8')); const argv = process.argv.slice(2)
 fs.appendFileSync(process.env.FIG_FAKE_GH_STATE + '.log', JSON.stringify(argv) + '\\n')
@@ -35,7 +36,11 @@ if (argv[0] === 'api' && argv[1] === '-X') out({ html_url: 'https://github.com/o
 process.stderr.write('Could not resolve to a PullRequest'); process.exit(1)
 `)
 await chmod(join(fakeDir, 'gh'), 0o755)
-const APP = 'https://github.com/fig-fixture/app/pull/7', LIB = 'https://github.com/fig-fixture/app/pull/21', HEAD = 'c'.repeat(40)
+const repo = join(state.documents, 'app')
+const git = await initRepo(repo, { remote: true })
+await writeFile(join(repo, 'a.txt'), 'a\n'); git('add', '.'); git('commit', '-q', '-m', 'base'); git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+git('checkout', '-q', '-b', 'feat'); await writeFile(join(repo, 'b.txt'), 'b\n'); git('add', '.'); git('commit', '-q', '-m', 'feature')
+const APP = 'https://github.com/fig-fixture/app/pull/7', LIB = 'https://github.com/fig-fixture/app/pull/21', HEAD = git('rev-parse', 'HEAD').trim()
 const BASE = 'b'.repeat(40), COMPARE = 'repos/fig-fixture/app/compare/' + BASE + '...' + HEAD
 const pr7 = { number: 7, title: 'Sidebar workbench', url: APP, headRefName: 'feat', baseRefName: 'main', headRefOid: HEAD, isDraft: false, reviewDecision: 'CHANGES_REQUESTED', mergeable: 'MERGEABLE', statusCheckRollup: [] }
 await writeFile(join(fakeDir, 'state.json'), JSON.stringify({
@@ -51,11 +56,6 @@ await writeFile(join(fakeDir, 'state.json'), JSON.stringify({
   diffs: { [COMPARE]: 'diff --git a/lib.js b/lib.js\n--- a/lib.js\n+++ b/lib.js\n@@ -1,2 +1,3 @@\n keep\n+added\n end\n' }
 }))
 
-const repo = join(state.documents, 'app')
-const git = await initRepo(repo, { remote: true })
-await writeFile(join(repo, 'a.txt'), 'a\n'); git('add', '.'); git('commit', '-q', '-m', 'base'); git('update-ref', 'refs/remotes/origin/main', 'HEAD')
-git('checkout', '-q', '-b', 'feat'); await writeFile(join(repo, 'b.txt'), 'b\n'); git('add', '.'); git('commit', '-q', '-m', 'feature')
-
 let app, page, passed = false, item, seen = 0
 const checks = {}
 const probe = (endpoint, payload) => page.evaluate(async ({ endpoint, payload }) => (await (await fetch('/handoff-probe/' + endpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) })).json()).value, { endpoint, payload })
@@ -69,7 +69,11 @@ async function nextInstruction() {
   throw new Error('no instruction reached the session')
 }
 const card = () => page.locator('[data-fig-workbench="docked"]')
-const refresh = async () => { await card().locator('button.fig-wb-link', { hasText: /^(刷新|Refresh)$/ }).first().click(); await page.waitForTimeout(1500) }
+// The card has no refresh button: closing and opening the Session panel reads everything again, pull requests included.
+const refresh = async () => {
+  const toggle = page.locator('[data-session-panel-toggle]:visible').first()
+  await toggle.click(); await card().waitFor({ state: 'detached' }); await toggle.click(); await card().waitFor(); await page.waitForTimeout(1500)
+}
 const ghLog = async () => (await readFile(join(fakeDir, 'state.json.log'), 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
 
 try {
@@ -82,13 +86,13 @@ try {
   await page.locator(`[data-row-key="session:${item.id}"]`).click()
   seen = (await probe('held', { id: item.id }))?.entries?.length ?? 0
   await probe('stop', { id: item.id }); await idle()
-  if (!await card().isVisible().catch(() => false)) await page.locator('[data-fig-workbench-button]').click()
-  await card().locator('[data-fig-workbench-sync]').waitFor({ timeout: 20_000 })
+  if (!await card().isVisible().catch(() => false)) await page.locator('[data-session-panel-toggle]:visible').first().click()
+  await card().locator('[data-fig-workbench-worktrees-toggle]').waitFor({ timeout: 20_000 })
   await refresh()
 
   // The card lists the pull request in two lines; review state and threads live in PR 详情.
   checks.compactRow = (await card().locator('[data-fig-workbench-pull="7"]').innerText()).replace(/\s+/g, ' ')
-  assert.match(checks.compactRow, /Sidebar workbench app #7 · 要求修改/)
+  assert.match(checks.compactRow, /Sidebar workbench app\s*#7\s*要求修改/)
   await card().locator('[data-fig-workbench-pull="7"]').click()
   // R1/R2: review state, the unresolved thread, handed to the Agent.
   const review = page.locator('[data-fig-pull-detail] [data-fig-pull-review="7"]')
@@ -139,10 +143,10 @@ try {
   // first: with it open, 1600px leaves no room to dock the card.
   await page.locator('[data-sidebar-right-toggle]').click()
   await card().waitFor()
-  // No separate repository-name row or heading; the branch row is the worktree entry.
+  // No repository-name row or heading: the working folder is DSH's 环境 row; the branch row is the worktree entry.
   checks.environment = (await card().locator('[data-fig-workbench-repository]').innerText()).replace(/\s+/g, ' ')
   assert.doesNotMatch(checks.environment, /当前仓库|项目目录/)
-  assert.match(checks.environment, /^app · .* feat .*fig-fixture\/app$/)
+  assert.match(checks.environment, /^fig-fixture\/app feat$/)
   await card().locator('[data-fig-workbench-worktrees-toggle]').click()
   await card().locator('[data-fig-worktree]').first().waitFor()
   checks.worktreesBefore = await card().locator('[data-fig-worktree]').count()
@@ -171,12 +175,18 @@ try {
   assert.ok(inspected.messages.some(message => message.text.includes('Start here'))); checks.firstMessage = true
   await page.screenshot({ path: join(evidence, 'worktree-session.png') })
   await page.locator(`[data-row-key="session:${item.id}"]`).click()
-  await card().locator('[data-fig-workbench-sync]').waitFor()
+  await card().locator('[data-fig-workbench-worktrees-toggle]').waitFor()
   if (await card().locator('[data-fig-workbench-worktrees-toggle]').getAttribute('aria-expanded') !== 'true') await card().locator('[data-fig-workbench-worktrees-toggle]').click()
   await card().locator(`[data-fig-worktree="${real}"]`).waitFor()
   checks.newWorktreeRow = (await card().locator(`[data-fig-worktree="${real}"]`).innerText()).replace(/\s+/g, ' ')
   assert.match(checks.newWorktreeRow, /fig\/ui-wt.*Fig 创建.*仍有打开的会话在用/)
   await page.screenshot({ path: join(evidence, 'worktree-list.png') })
+  // Every gh call reached the fake: it logged them, and the pull requests above are its answers. A real gh would also be
+  // signed out here (isolatedProfile moves GH_CONFIG_DIR into the profile and drops gh tokens).
+  const fakeCalls = await ghLog()
+  assert.ok(fakeCalls.some(argv => argv[0] === 'pr' && argv[1] === 'list'), 'the fake gh answered pr list')
+  assert.equal(state.env.PATH.split(':')[0], fakeDir); assert.equal(state.env.GH_CONFIG_DIR, join(state.profile, 'gh-config'))
+  checks.fakeGhCalls = fakeCalls.length
   passed = true
   await writeFile(join(evidence, 'result.json'), JSON.stringify({ date: new Date().toISOString().slice(0, 10), status: 'pass', checks,
     scope: 'development-workbench review state and threads, review requests, reviewing another pull request in Fig, worktree list and a new Session in a new worktree; real isolated DSH, fake gh, no model or network',

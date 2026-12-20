@@ -127,7 +127,9 @@ try {
         await page.getByRole('button', { name: '保存', exact: true }).click()
       }
       await page.getByRole('button', { name: new RegExp('^编辑 ' + route.name + '\\b', 'i') }).click()
-      await page.locator('summary').filter({ hasText: '自定义' }).click()
+      // DSH 0.3 shows 获取可用模型 in the editor itself; 0.2.2 kept it in a 自定义 fold.
+      const custom = page.locator('summary').filter({ hasText: '自定义' })
+      if (await custom.count()) await custom.click()
       await page.getByRole('button', { name: '获取可用模型' }).click()
       await page.getByRole('dialog').getByText(route.id, { exact: true }).first().waitFor()
       await page.keyboard.press('Escape')

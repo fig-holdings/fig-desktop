@@ -1,11 +1,8 @@
 import assert from 'node:assert/strict'
-import { join } from 'node:path'
 import { test } from 'node:test'
 import { cleanSuggestion, exchangeInput, nextStepService, system } from '../harness/composer/next-step.js'
-import { tempDir } from './helpers/temp-dir.mjs'
 
 const session = { id: 'session-1' }
-const path = async t => join(await tempDir(t, 'fig-next-step-'), 'fig', 'next-step.json')
 
 // A stand-in for DSH's llm service: records each call and streams the given reply.
 function fakeLlm(reply = '跑一下测试', { fail = false, efforts = ['low', 'high'] } = {}) {
@@ -36,9 +33,9 @@ function turn(service, { provider = 'deepseek', model = 'deepseek-v4-pro', user 
   service.track(session, { type: 'turn/end', seq, data: { reason: { kind: end } } })
 }
 
-test('a completed turn gets one hint from the session model, shared by repeated asks', async t => {
+test('a completed turn gets one hint from the session model, shared by repeated asks', async () => {
   const llm = fakeLlm('“跑一下测试”\n多余的第二行')
-  const service = nextStepService({ llm, path: await path(t) })
+  const service = nextStepService({ llm })
   turn(service)
   const [first, second] = await Promise.all([service.next(session.id), service.next(session.id)])
   assert.deepEqual(first, { turn: 9, text: '跑一下测试' })
@@ -52,10 +49,9 @@ test('a completed turn gets one hint from the session model, shared by repeated 
   assert.match(call.messages[0].content[0].text, /把登录页改成深色[\s\S]*已改好登录页/)
 })
 
-test('no hint for an unfinished or unseen turn, a new turn, a failure, or when turned off', async t => {
+test('no hint for an unfinished or unseen turn, a new turn, or a failure', async () => {
   const llm = fakeLlm()
-  const file = await path(t)
-  const service = nextStepService({ llm, path: file })
+  const service = nextStepService({ llm })
   assert.equal(await service.next('session-unknown'), null)
   turn(service, { end: 'aborted' })
   assert.equal(await service.next(session.id), null)
@@ -63,14 +59,9 @@ test('no hint for an unfinished or unseen turn, a new turn, a failure, or when t
   service.track(session, { type: 'turn/start', seq: 21 })
   assert.equal(await service.next(session.id), null, 'a turn in progress has no hint')
 
-  const failing = nextStepService({ llm: fakeLlm('x', { fail: true }), path: await path(t) })
+  const failing = nextStepService({ llm: fakeLlm('x', { fail: true }) })
   turn(failing)
   assert.equal(await failing.next(session.id), null)
-
-  assert.deepEqual(await service.enable(false), { enabled: false })
-  assert.deepEqual(await nextStepService({ llm, path: file }).settings(), { enabled: false }, 'the switch survives a restart')
-  turn(service, { seq: 30 })
-  assert.equal(await service.next(session.id), null)
   assert.equal(llm.calls.length, 0)
 })
 
@@ -80,9 +71,9 @@ test('a suggestion becomes one composer line', () => {
   assert.equal(cleanSuggestion('a'.repeat(300)).length, 120)
 })
 
-test('only the truncated exchange is kept, and the session table stays bounded', async t => {
+test('only the truncated exchange is kept, and the session table stays bounded', async () => {
   const llm = fakeLlm()
-  const service = nextStepService({ llm, path: await path(t), limit: 2 })
+  const service = nextStepService({ llm, limit: 2 })
   turn(service, { user: 'u'.repeat(3000), reply: 'head-' + 'r'.repeat(7000) + '-tail' })
   assert.ok(await service.next(session.id))
   const text = llm.calls[0].messages[0].content[0].text
@@ -91,9 +82,9 @@ test('only the truncated exchange is kept, and the session table stays bounded',
   assert.equal(await service.next(session.id), null, 'the least recently active session is forgotten past the limit')
 })
 
-test('the prompt carries two earlier exchanges in brief before the last one', async t => {
+test('the prompt carries two earlier exchanges in brief before the last one', async () => {
   const llm = fakeLlm()
-  const service = nextStepService({ llm, path: await path(t) })
+  const service = nextStepService({ llm })
   turn(service, { user: '第一问', reply: '第一答', seq: 9 })
   turn(service, { user: '第二问', reply: 'x'.repeat(900) + '第二答', seq: 19 })
   turn(service, { user: '第三问', reply: '第三答', seq: 29 })

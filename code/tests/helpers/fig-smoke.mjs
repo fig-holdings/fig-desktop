@@ -1,7 +1,8 @@
+import { readFileSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { workbenchPage } from '../../scripts/isolated-fig.mjs'
+import { until, workbenchPage } from '../../scripts/isolated-fig.mjs'
 
 /** `work/verification/<name>/`, created; `--evidence=<path>` on the command line overrides it. */
 export async function evidenceDir(name) {
@@ -30,4 +31,29 @@ export async function openWorkbench(app, { timeout = 30_000 } = {}) {
   const page = await workbenchPage(app)
   await page.locator('[data-lexical-editor="true"]').first().waitFor({ timeout })
   return page
+}
+
+/** No next-step hint in `app`'s windows: the composer's hint call answers nothing, so a smoke makes no extra model call.
+ * The hint has no switch of its own (it is on whenever composer is), so smokes that count or pay for model calls use this. */
+export const withoutNextStepHint = app => app.context().route('**/fig-composer/next-step/get',
+  route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, value: null }) }))
+
+/**
+ * The `engines.dsh` a test plugin declares: the verified DSH releases (harness/dsh-versions.json), as Fig's own plugins
+ * name them (harness/dsh-versions.ts dshEngines). DSH refuses a plugin whose range misses the release it runs.
+ */
+export function dshEngines() {
+  const { verified } = JSON.parse(readFileSync(new URL('../../harness/dsh-versions.json', import.meta.url), 'utf8'))
+  return verified.join(' || ')
+}
+
+/**
+ * Opens a Session by id, as rules-native does: DSH 0.3's session tree re-lays its rows while the list settles, so a
+ * click on a row can land on one being replaced; and the page learns a Session the Host just created a moment later.
+ */
+export async function openSessionById(page, id) {
+  await until(() => page.evaluate(id => typeof window.__figAttentionNavigate === 'function'
+    && window.__figAttentionNavigate({ sessionId: id, navigationId: 'synthetic-smoke', eventIdentity: 'synthetic' }).then(r => r.accepted, () => false), id),
+  { timeout: 15000, message: `session ${id} did not open` })
+  await page.locator(`[data-slot="main.conversation"] [data-conversation-session="${id}"]`).first().waitFor()
 }

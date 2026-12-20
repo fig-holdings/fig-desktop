@@ -8,6 +8,21 @@ import {attentionContextGlobal, windowForegroundGlobal} from '../shared/page-con
 import {usageComponents} from './client-usage.js'
 import {extensionBoundary} from './client-extensions.js'
 const call = pageRpc('/fig-attention', { unavailable: () => t('dynamics.unavailable'), failed: () => t('dynamics.saveFailed') })
+
+// Fig's Task activity is the reference for read state (user 2026-12-15): what it counts as read or known also clears
+// DSH 0.3's unread dot on that Session's sidebar row (ui-session-status). One way only: DSH's own marks stay DSH's, and
+// undoing a read in Fig does not mark the Session unread again. Without the service (DSH Web, older DSH) nothing happens.
+let dshReading
+/** @param {{mark(sessionId: string, unread: boolean): Promise<unknown>} | undefined} service */
+export const attachDshReading = service => { dshReading = service }
+const markDshRead = sessionId => {
+  try { Promise.resolve(dshReading?.mark(sessionId, false)).catch(() => {}) } catch {}
+}
+const acknowledged = async payload => {
+  const value = await call('acknowledge', payload)
+  if (payload.action === 'read' || payload.action === 'known') markDshRead(payload.sessionId)
+  return value
+}
 const listeners = new Set()
 let current = {rows: [], workspaces: [], synced: false}
 const publish = () => {for (const listener of listeners) listener(current)}
@@ -52,7 +67,8 @@ const boardGroups = rows => [
   {kind: 'known', label: t('dynamics.acknowledged'), items: row => row.failures.filter(f => f.known)}
 ]
 
-const allParts = {views: true, figures: true, usage: true, filter: true, sessionGroups: true}
+// Outside a Fig Profile, as profileShellDefaults(): no needs-attention figures and no project filter (user 2026-12-09).
+const allParts = {views: true, figures: false, usage: true, filter: false, sessionGroups: true}
 const foldKey = profile => 'fig-activity-folds:' + (profile?.id ?? '')
 const readFolds = profile => { try { const value = JSON.parse(localStorage.getItem(foldKey(profile)) ?? '{}'); return value && typeof value === 'object' ? value : {} } catch { return {} } }
 const saveFolds = (profile, folds) => { try { localStorage.setItem(foldKey(profile), JSON.stringify(folds)) } catch {} }
@@ -83,7 +99,7 @@ export function activityComponents(react, ctx, ui, extensions, profile, usage) {
   }
 
   /** One session's card in a group: title, project and status, extension tags, and the group's actions. */
-  function sessionCard(group, row, {names, open, acknowledge}) {
+  function sessionCard(group, row, {names, open, acknowledge}, notes = []) {
     const items = group.items?.(row) ?? []
     const unresolved = items.length && ['pending', 'failure'].includes(group.kind)
     const snoozable = items.length && ['result', 'failure'].includes(group.kind)
@@ -101,6 +117,7 @@ export function activityComponents(react, ctx, ui, extensions, profile, usage) {
       h('div', {className: 'fa-info'},
         h('button', {type: 'button', className: 'fa-title', title: row.title, onClick: () => open(row)}, row.title),
         h('span', {className: 'fa-meta'}, [names.get(row.workspaceId) ?? t('dynamics.noProject'), ...status.filter(label => label !== t('dynamics.running'))].join(' · ')),
+        notes.map(entry => entry.detail ? h('span', {key: 'x:' + entry.id, className: 'fa-meta', 'data-fig-activity-entry': entry.id}, String(entry.detail)) : null),
         extensions.tags(row.sessionId).map((tag, index) => h(StatusTag, {key: index, tone: tag.tone, title: tag.title,
           onClick: typeof tag.onClick === 'function' ? () => tag.onClick(row.sessionId) : undefined}, tag.label))),
       group.kind === 'known'
@@ -129,7 +146,7 @@ export function activityComponents(react, ctx, ui, extensions, profile, usage) {
           ? [(count => t(count === 1 ? 'dynamics.sessions.one' : 'dynamics.sessions.other', { count }))(badge(rows)), ...extraAttention.map(item => `${item.count} ${item.label ?? ''}`.trim())].join(' · ')
           : t(rows.length === 1 ? 'dynamics.ofSessions.one' : 'dynamics.ofSessions.other', { count: rows.length })}),
       groups.filter(g => g.kind !== 'known').map(group => h(Metric, {key: group.kind, label: group.label,
-        value: (group.list ?? rows.filter(row => group.items?.(row).length)).length,
+        value: (list => list.length + groupEntries(group.kind, list).own.length)(groupList(group, rows)),
         caption: group.kind === 'failure' ? t('dynamics.inclUsageLimits') : group.kind === 'pending' ? t('dynamics.awaitingInput') : group.kind === 'result' ? t('dynamics.hasUnreadResults') : t('dynamics.executing')})),
       extraSummaries.map(item => h(Metric, {key: 'extension:' + item.id, label: item.label, value: item.value, caption: item.caption, 'data-fig-activity-summary': item.id})))
   }
@@ -143,16 +160,37 @@ export function activityComponents(react, ctx, ui, extensions, profile, usage) {
         action(t('dynamics.undo'), () => void undo(receipt)))))
   }
 
+  /** A group's session rows: its own order, else the rows with items, latest first. */
+  const groupList = (group, rows) => {
+    const items = group.items ?? (() => [])
+    return group.list ?? rows.filter(row => items(row).length).sort((a,b) => items(b).at(-1).at-items(a).at(-1).at)
+  }
+  /** figActivity v3 entries of a group: lines for its session cards (by session id), and cards of their own. */
+  const groupEntries = (kind, list) => {
+    const ids = new Set(list.map(row => row.sessionId)), notes = new Map(), own = []
+    for (const entry of extensions.entries(kind)) {
+      if (entry.sessionId && ids.has(entry.sessionId)) notes.set(entry.sessionId, [...notes.get(entry.sessionId) ?? [], entry])
+      else own.push(entry)
+    }
+    return {notes, own}
+  }
+  const openEntry = entry => { try { entry.onOpen?.(entry) } catch {} }
+  /** A plugin entry as a card of its own (plain text). */
+  const entryCard = entry => h('article', {key: 'x:' + entry.id, 'data-fig-activity-entry': entry.id, className: 'fa-row'},
+    h('div', {className: 'fa-info'},
+      h('button', {type: 'button', className: 'fa-title', title: entry.title, onClick: () => openEntry(entry)}, entry.title),
+      entry.detail ? h('span', {className: 'fa-meta'}, String(entry.detail)) : null))
+
   /** "Your attention": the groups side by side, then the acknowledged failures folded away. */
   function Board({rows, groups, cards}) {
     const known = rows.filter(row => row.failures.some(f => f.known))
     return h(react.Fragment, null,
       h('div', {className: 'fa-board'}, groups.filter(group => group.kind !== 'known').map(group => {
-        const items = group.items ?? (() => [])
-        const list = group.list ?? rows.filter(row => items(row).length).sort((a,b) => items(b).at(-1).at-items(a).at(-1).at)
+        const list = groupList(group, rows)
+        const {notes, own} = groupEntries(group.kind, list)
         const tone = group.kind === 'pending' ? 'accent' : group.kind === 'result' ? 'success' : group.kind === 'failure' ? 'danger' : 'neutral'
-        return h(GroupCard, {key: group.kind, icon: group.kind, tone, title: group.label, count: list.length, empty: t('dynamics.noSessions'), className: 'fa-group'},
-          list.map(row => sessionCard(group, row, cards)))
+        return h(GroupCard, {key: group.kind, icon: group.kind, tone, title: group.label, count: list.length + own.length, empty: t('dynamics.noSessions'), className: 'fa-group'},
+          list.map(row => sessionCard(group, row, cards, notes.get(row.sessionId))), own.map(entryCard))
       })),
       h('section', {'aria-label': t('dynamics.acknowledged')},
         h('details', {className: 'fa-known'},
@@ -174,7 +212,7 @@ export function activityComponents(react, ctx, ui, extensions, profile, usage) {
     const acknowledge = async (row, items, kind) => {
       setError('')
       try {
-        const {undo} = await call('acknowledge', {sessionId: row.sessionId, identities: items.map(item => item.identity), action: kind})
+        const {undo} = await acknowledged({sessionId: row.sessionId, identities: items.map(item => item.identity), action: kind})
         if (undo?.expiresAt > Date.now()) setReceipts(previous => [...previous, {...undo, kind, title: row.title}])
         refresh()
       } catch (failure) {
@@ -300,8 +338,10 @@ export function activityComponents(react, ctx, ui, extensions, profile, usage) {
     // Other plugins' controls at the heading's right end, in registration order.
     const tools = extensions.list('tool').filter(item => item.component)
     // A plugin group, or one of its business plugins, that is off this launch (app/main/external-plugins.ts): one line
-    // per reason, naming the package and why, or that the organization has not enabled it.
-    const stoppedGroups = [...new Map((profileState?.plugins ?? []).filter(plugin => plugin.group && plugin.reason && !['ready', 'off'].includes(plugin.status))
+    // per reason, naming the package and why. Not in a team Profile (Cowork #136, user 2026-12-15): an organization's
+    // plugin states are Cowork's to tell, in its bell; the Plugins page lists them, and a base layer that cannot load
+    // keeps Fig's startup diagnostics.
+    const stoppedGroups = profileState?.edition === 'team' ? [] : [...new Map((profileState?.plugins ?? []).filter(plugin => plugin.group && plugin.reason && !['ready', 'off'].includes(plugin.status))
       .map(plugin => [plugin.reason, plugin.plugin ? `${plugin.group}/${plugin.plugin}` : plugin.group])).entries()]
       // Fig's reasons are 「中文 / English」: the page shows its language's half.
       .map(([text, unit]) => [unit, text.includes(' / ') ? isZh() ? text.slice(0, text.indexOf(' / ')) : text.slice(text.indexOf(' / ') + 3) : text])
@@ -345,7 +385,7 @@ export function activityComponents(react, ctx, ui, extensions, profile, usage) {
   return {ActivityIcon, ActivityPanel}
 }
 
-/** DSH 0.2.2-rc.5 read-only DOM adapter. Uses the native node identity and real viewport hit test.
+/** DSH 0.3.0-rc.2 read-only DOM adapter. Uses the native node identity and real viewport hit test.
  * Never marks a card, click promise, process summary or hidden conversation as read. */
 function visibleNode(row, item, kind) {
   if (!document.hasFocus() || document.visibilityState !== 'visible') return false
@@ -381,8 +421,8 @@ export function installActivity(ctx) {
       for (const row of value.rows) {
         const results = row.results.filter(item => visibleNode(row, item, 'assistant-step')).map(item => item.identity)
         const failures = row.failures.filter(item => !item.known && visibleNode(row, item, 'turn-error')).map(item => item.identity)
-        if (results.length) await call('acknowledge', {sessionId: row.sessionId, identities: results, action: 'read', automatic: true})
-        if (failures.length) await call('acknowledge', {sessionId: row.sessionId, identities: failures, action: 'known', automatic: true})
+        if (results.length) await acknowledged({sessionId: row.sessionId, identities: results, action: 'read', automatic: true})
+        if (failures.length) await acknowledged({sessionId: row.sessionId, identities: failures, action: 'known', automatic: true})
       }
     } catch {if (!disposed) {current = {...current, synced: false}; publish()}} finally {busy = false}
   }

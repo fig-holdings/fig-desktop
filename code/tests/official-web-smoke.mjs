@@ -64,7 +64,7 @@ try {
     return { status: response.status, body: await response.json().catch(() => undefined) }
   }, { prefix, endpoint, payload })
   // Each package's page route answers through the browser's DSH session.
-  const routes = { side: await rpc('/fig-side-chat', 'list'), composer: await rpc('/fig-composer', 'next-step/settings'),
+  const routes = { side: await rpc('/fig-side-chat', 'list'), composer: await rpc('/fig-composer', 'next-step/get', { sessionId: 'official-web-smoke' }),
     instructions: await rpc('/fig-instructions', 'settings'), attention: await rpc('/fig-attention', 'info') }
   for (const [name, result] of Object.entries(routes)) assert.equal(result.body?.ok, true, name + ' ' + JSON.stringify(result))
   report.checks.routes = Object.keys(routes)

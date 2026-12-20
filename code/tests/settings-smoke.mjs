@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -20,6 +21,12 @@ try {
   })
   await page.getByRole('heading', { name: '运行环境', exact: true }).waitFor({ timeout: 15000 })
   assert.equal(await page.getByRole('button', {name: /^(工作区|输入框)$/}).count(), 0, 'Old settings navigation entries are removed')
+  // Navigation order (user 2026-12-12): the accounts, then 通用设置, 运行环境, 模型, 设备, 联网搜索, Agent 预设.
+  const navigation = (await page.locator('[data-shortcut-modal="settings"] > nav button').allInnerTexts()).map(text => text.trim()).filter(Boolean)
+  const wanted = ['Grok 账号', 'ChatGPT 账号', '通用设置', '运行环境', '模型', '设备', '联网搜索', 'Agent 预设']
+  assert.deepEqual(navigation.filter(label => wanted.includes(label)), wanted, navigation.join(' · '))
+  // DSH 0.3's 远程连接 is off on the desktop (user 2026-12-15, app/main/plugin-config.ts).
+  assert.ok(!navigation.includes('远程连接'), navigation.join(' · '))
   for (const name of ['工作区', '运行信息']) await page.getByRole('heading', {name, exact: true}).waitFor()
   for (const name of ['任务提醒', '输入框']) assert.equal(await page.getByRole('heading', {name, exact: true}).count(), 0)
   // General's preferences are not duplicated here; the one switch is the Workspace's parent folder rules.
@@ -48,19 +55,26 @@ try {
   assert.ok(Math.abs(dialog.left * 2 + dialog.width - dialog.viewport[0]) <= 1, 'Settings dialog is centred')
   assert.equal(dialog.navWidth, 200); assert.equal(dialog.navTop, 56); assert.equal(dialog.title, '设置')
   await page.getByText(documents, { exact: true }).waitFor()
-  // macOS reports the temporary folder under /private, so match the end of the path.
-  await page.getByText(/fig-settings-\w+\/workspace\/default-workspace$/).waitFor()
+  // The default Workspace row shows the startup folder too (0.1.149): the whole path in two rows, the startup folder's and
+  // the default Workspace's (the registry's copy may carry macOS's /private prefix).
+  const startupPath = new RegExp('^(/private)?' + documents.replace(/^\/private/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$')
+  await page.getByText(startupPath).nth(1).waitFor()
   await page.getByRole('button', { name: '打开启动目录' }).and(page.locator(':enabled')).waitFor()
   await page.screenshot({ path: join(evidence, 'workspace.png'), animations: 'disabled' })
   await page.getByText(/fig-settings-\w+\/dsh$/).waitFor()
   await page.getByText(/^v\d+\.\d+\.\d+$/).first().waitFor()
   await page.screenshot({path: join(evidence, 'runtime-light.png'), animations: 'disabled'})
   await page.getByRole('button', {name: '通用设置', exact: true}).click()
-  for (const name of ['任务提醒', '输入框']) await page.getByRole('heading', {name, exact: true}).waitFor()
+  await page.getByRole('heading', {name: '任务提醒', exact: true}).waitFor()
+  // The next-step hint has no switch: it is on whenever 输入框增强 is.
+  assert.equal(await page.getByRole('heading', {name: '输入框', exact: true}).count(), 0)
+  assert.equal(await page.getByRole('switch', {name: '下一步提示', exact: true}).count(), 0)
   assert.equal(await page.getByRole('heading', {name: '运行环境', exact: true}).count(), 0)
   assert.equal(await page.getByRole('button', {name: '打开启动目录', exact: true}).count(), 0)
-  for (const name of ['外观', '语言']) await page.getByText(name, {exact: true}).first().waitFor()
-  const switches = ['后台重要变化通知', 'Dock待处理角标', '下一步提示']
+  // 外观 and 语言 are left out of 通用设置: the account menu offers both.
+  await page.locator('[data-fig-settings-row-hidden]').nth(1).waitFor({state: 'attached'})
+  for (const name of ['外观', '语言']) assert.equal(await page.getByText(name, {exact: true}).filter({visible: true}).count(), 0, name + ' row hidden')
+  const switches = ['后台重要变化通知', 'Dock待处理角标']
   for (const name of switches) {
     const control = page.getByRole('switch', {name, exact: true})
     await control.and(page.locator(':enabled')).waitFor()
@@ -72,29 +86,19 @@ try {
   const preferences = JSON.parse(await readFile(join(dshHome, 'fig/attention/preferences.json'), 'utf8'))
   assert.equal(preferences.notifications, true)
   assert.equal(preferences.dock, true)
-  const hint = page.getByRole('switch', {name: '下一步提示', exact: true})
-  const hintChecked = await hint.isChecked()
-  await page.route('**/fig-composer/next-step/enable', route => route.fulfill({status: 500, json: {ok: false}}))
-  await hint.click()
-  await page.getByRole('alert').getByText('无法保存此设置。', {exact: true}).waitFor()
-  assert.equal(await hint.isChecked(), hintChecked, 'A failed save preserves the previous setting')
-  await page.unroute('**/fig-composer/next-step/enable')
-  await hint.click()
-  await page.getByRole('alert').waitFor({state: 'detached'})
-  const savedHint = !hintChecked
-  await hint.and(page.locator(':enabled[aria-checked="' + savedHint + '"]')).waitFor()
   await page.locator('[data-shortcut-modal="settings"]').getByRole('button', { name: '关闭', exact: true }).click()
   await app.evaluate(({Menu}) => Menu.getApplicationMenu().getMenuItemById('fig-settings').click())
   await page.getByRole('button', {name: '通用设置', exact: true}).click()
-  await hint.and(page.locator(':enabled')).waitFor()
-  assert.equal(await hint.isChecked(), savedHint)
-  await hint.scrollIntoViewIfNeeded()
+  const dock = page.getByRole('switch', {name: 'Dock待处理角标', exact: true})
+  await dock.and(page.locator(':enabled')).waitFor()
+  assert.equal(await dock.isChecked(), preferences.dock, 'A saved switch survives reopening settings')
+  await dock.scrollIntoViewIfNeeded()
   await page.screenshot({path: join(evidence, 'general-preferences-light.png'), animations: 'disabled'})
   await page.emulateMedia({ colorScheme: 'dark' })
   await page.evaluate(() => document.documentElement.setAttribute('data-dsw-theme', 'dark'))
   await page.screenshot({ path: join(evidence, 'general-preferences-dark.png'), animations: 'disabled' })
   await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].setSize(760, 540))
-  await hint.scrollIntoViewIfNeeded()
+  await dock.scrollIntoViewIfNeeded()
   for (const name of switches) {
     const control = page.getByRole('switch', {name, exact: true})
     await control.scrollIntoViewIfNeeded()
@@ -127,6 +131,13 @@ try {
     await modal.waitFor({ state: 'detached', timeout: 5000 })
     assert.equal(await page.evaluate(() => document.activeElement?.hasAttribute('data-fig-sidebar-settings')), true, 'Focus returns to 设置 after ' + close)
   }
+  // A control inside Settings that closes them stays closed (fig-skin keepSettingsOpen reopens only closes nobody asked for).
+  await opener.click(); await modal.waitFor()
+  await modal.locator('nav').getByText('Agent 预设', { exact: true }).click()
+  await modal.getByRole('button', { name: '让 Agent 帮我创建预设模式' }).click()
+  await modal.waitFor({ state: 'detached', timeout: 5000 })
+  await delay(1500)
+  assert.equal(await modal.count(), 0, 'Settings closed by 让 Agent 帮我创建预设模式 are not reopened')
   // 720px and below: the dialog fills the window and the list is one row.
   await page.setViewportSize({ width: 700, height: 600 })
   await app.evaluate(({Menu}) => Menu.getApplicationMenu().getMenuItemById('fig-settings').click()); await modal.waitFor()
@@ -140,7 +151,7 @@ try {
   await page.keyboard.press('Escape')
   await modal.waitFor({ state: 'detached', timeout: 5000 })
   await page.locator('[data-lexical-editor="true"]').first().waitFor()
-  console.log('PASS: Runtime preserved; General retains native preferences and hosts three Fig switches with keyboard operation, saved preferences, failed-save recovery and return navigation')
+  console.log('PASS: Runtime preserved; General retains native preferences, hides 外观 and 语言, and hosts the two 任务提醒 switches with keyboard operation, saved preferences and return navigation; no 输入框 section')
   passed = true
 } finally {
   await app?.close().catch(() => {})

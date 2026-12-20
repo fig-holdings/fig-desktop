@@ -7,7 +7,7 @@ import { createHash, randomUUID } from 'node:crypto'
 // two reasons:
 // - Node's installers ship npm and npx but not pnpm. Without an installed pnpm, the script runs this exact pnpm 10
 //   through the npx Fig already uses (downloaded on first use into Fig's npm cache). pnpm 11 treats dependency build
-//   scripts differently from what DSH 0.2.2 expects, so the major stays 10.
+//   scripts differently from what DSH expects (written for 0.2.2; 0.3.0-rc.2 is verified with pnpm 10), so the major stays 10.
 // - DSH looks a package up with `pnpm view … --config.fetch-retries=0`. pnpm 10 hands `view` to npm with that flag,
 //   and npm 12 rejects flags it does not know (EUNKNOWNCONFIG), so the Plugins page's 添加插件 failed for every
 //   package. For view/info/show the script passes such `--config.<key>=<value>` flags as npm_config_<key> instead.
@@ -47,7 +47,7 @@ function versionOf(pnpm: string): Promise<string | undefined> {
 }
 
 /** An installed pnpm 10 on `path`, outside `exclude` (Fig's own script directory). Another major is passed over:
- * the script then runs the pinned one, as DSH 0.2.2 expects pnpm 10. */
+ * the script then runs the pinned one, as DSH is verified with pnpm 10. */
 export async function installedPnpm(path: string, exclude: string): Promise<string | undefined> {
   for (const directory of path.split(delimiter).filter(Boolean)) {
     if (resolve(directory) === resolve(exclude)) continue

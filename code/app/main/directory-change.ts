@@ -5,7 +5,10 @@ import { directoryStatusEvent } from '../../harness/shared/page-contract'
 import { tr } from './language'
 
 interface DirectoryChangeHost {
-  settings: DirectorySettings;
+  /** The settings of the running edition: the personal one, or the team Profile's (team-directories.ts). */
+  settings(): DirectorySettings;
+  /** The personal startup folder while a team Profile runs; undefined in the personal edition. */
+  team(): {personalStartup: string} | undefined;
   /** The DSH release Fig started; the default-workspace write is gated on it. */
   release: string;
   window(): BrowserWindow | undefined;
@@ -42,7 +45,7 @@ export function directoryChanger(host: DirectoryChangeHost) {
     status(true)
     try {
       await configureDirectory(kind, {
-        settings: host.settings, current: host.current(), release: host.release,
+        settings: host.settings(), current: host.current(), team: host.team(), release: host.release,
         valid, idle: host.idle, defaultWorkspace: host.defaultWorkspace,
         choose: options => dialog.showOpenDialog(window, options), confirm: options => dialog.showMessageBox(window, options),
         stop: () => host.stop(kind),

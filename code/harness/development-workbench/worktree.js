@@ -1,7 +1,8 @@
 import { lstat, mkdir, readFile, realpath, rename, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
-import { randomUUID } from 'node:crypto'
-import { readFilters } from './git.js'
+import { dirname, isAbsolute, join, sep } from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
+import { branchBase, readFilters, repoContext, visibleIndex } from './git.js'
+import { operationActive } from './commit-plan.js'
 
 // Git worktrees for the 研发工作台: list a repository's checkouts, create one under <repository>/.agents/worktrees/<name>
 // for a new Session (as DSH's own worktree service places them), and remove one Fig created once it is clean and no
@@ -41,7 +42,10 @@ export function parseWorktrees(text) {
 const poolOf = root => join(root, '.agents', 'worktrees')
 
 /** A directory name for a branch: path-safe, short. @param {string} branch */
-export const worktreeName = branch => branch.replace(/[^\w.-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '').slice(0, 60) || 'worktree'
+export const worktreeName = branch => {
+  const name = branch.replace(/[^\w.-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '').slice(0, 60) || 'worktree'
+  return /[^\x00-\x7f]/.test(branch) ? name + '-' + createHash('sha256').update(branch).digest('hex').slice(0, 10) : name
+}
 
 /**
  * Makes the pool directory and its ignore file. The pool is the Host's own write into the Session's checkout, so it
@@ -78,13 +82,18 @@ export async function addWorktree(git, { path, branch, from, existing, track }) 
 export const registryPath = home => join(home, 'fig', 'development-workbench', 'worktrees.json')
 
 /**
- * The worktrees Fig created: { path, branch, root, sessionId, createdAt }. Unreadable → empty.
+ * The worktrees Fig created. Never treat damaged or inaccessible ownership data as an empty registry.
  * @param {string} file
- * @returns {Promise<{ path: string, branch: string, root: string, sessionId: string, createdAt: number }[]>}
+ * @returns {Promise<{ path: string, branch: string, root: string, sessionId: string, createdAt: number, identity?: string }[]>}
  */
 export async function readRegistry(file) {
-  const value = await readFile(file, 'utf8').then(JSON.parse, () => undefined)
-  return Array.isArray(value?.worktrees) ? value.worktrees.filter(entry => typeof entry?.path === 'string' && typeof entry?.sessionId === 'string') : []
+  const value = await readFile(file, 'utf8').then(JSON.parse, error => {
+    if (error.code === 'ENOENT') return { worktrees: [] }
+    throw error
+  })
+  if (!Array.isArray(value?.worktrees) || !value.worktrees.every(entry => typeof entry?.path === 'string' && typeof entry?.sessionId === 'string'))
+    throw new Error('Invalid worktree registry')
+  return value.worktrees
 }
 
 /** Writes the record atomically; at most 200 entries, newest kept. @param {string} file @param {any[]} worktrees */
@@ -109,6 +118,89 @@ export function removable(worktree, { record, dirty, current, ownerOpen, main })
   if (worktree.locked) return { ok: false, reason: 'locked' }
   if (dirty) return { ok: false, reason: 'dirty' }
   return { ok: true }
+}
+
+const inside = (path, parent) => path === parent || path.startsWith(parent + sep)
+const fingerprint = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+
+// Re-creating another checkout under an old name does not transfer ownership of it to Fig.
+export async function treeIdentity(path) {
+  const info = await lstat(join(path, '.git'), { bigint: true })
+  if (!info.isFile() || await realpath(path) !== path) throw new Error('Invalid worktree')
+  return `${info.dev}:${info.ino}:${info.birthtimeNs}`
+}
+
+/** The list cwd is the original Workspace, not the directory the Host moved the Session to.
+ * Never resume another Agent to ask where it is. Missing/incomplete projections veto removal. */
+export async function treeUsers(ctx, paths, source) {
+  const users = new Map(paths.map(path => [path, []]))
+  let unknown = false
+  try {
+    const sessions = ctx.get('sessionController'), registry = ctx.get('workspaceRegistry')
+    const signal = AbortSignal.timeout(5000), { items } = await sessions.list({}, signal)
+    const archived = new Set(registry.archivedSessionIds), listed = new Set(items.map(item => item.sessionId))
+    if (!listed.has(source) || items.length > 4096 || registry.list().some(w => w.sessionIds.some(id => !listed.has(id) && !archived.has(id)))) throw new Error('Incomplete list')
+    for (let i = 0; i < items.length; i += 12) await Promise.all(items.slice(i, i + 12).map(async item => {
+      const id = item.sessionId
+      if (archived.has(id) && !item.running && !ctx.get('jobs')?.list(id).some(job => ['running', 'stopping'].includes(job.status))) return
+      const projection = item.projections?.kind === 'sequenced' ? item.projections : await sessions.projections({ sessionId: id }, signal)
+      const directory = projection?.values?.workingDirectory
+      if (projection?.kind !== 'sequenced' || typeof directory !== 'string' || !isAbsolute(directory)) { unknown = true; return }
+      const cwd = await realpath(directory).catch(() => null)
+      if (!cwd) { unknown = true; return }
+      const entry = paths.filter(path => inside(cwd, path)).sort((a, b) => b.length - a.length)[0]
+      const title = projection.values.title
+      if (entry) users.get(entry).push({ id, title: typeof title === 'string' ? title.slice(0, 120) : '', running: item.running })
+    }))
+    signal.throwIfAborted()
+  } catch { unknown = true }
+  return { users, unknown }
+}
+
+// Resolve a starting point without requiring an origin or consulting the display-only comparison picker.
+export async function treeSource(git) {
+  const context = await repoContext(git, { branch: true, head: true, upstream: true })
+  if (!context?.head || !context.branch) return null
+  const { root, head, branch, upstream } = context
+  const base = await branchBase(git, branch, upstream)
+  const baseHead = base && (await git(['rev-parse', '--verify', '--quiet', 'refs/remotes/' + base + '^{commit}'], [0, 1, 128])).stdout.trim()
+  return { root, head, branch, base: baseHead ? base : null, baseHead, token: fingerprint([root, head, branch, base, baseHead]) }
+}
+
+export async function inspectTrees(ctx, session, git, file, homePath) {
+  const context = await repoContext(git, { filters: true })
+  if (!context) return { worktrees: [] }
+  const list = parseWorktrees((await git(['worktree', 'list', '--porcelain', '-z'])).stdout)
+  const paths = list.map(e => e.path)
+  const [records, source, usage] = await Promise.all([readRegistry(file), treeSource(git), treeUsers(ctx, paths, session)])
+  // Four or five git processes a worktree: at most 12 worktrees at a time, as treeUsers reads sessions.
+  const inspect = async (entry, index) => {
+    const { path, head, branch } = entry, current = path === context.root, main = index === 0
+    const record = records.find(r => r.path === path)
+    const users = usage.users.get(path) ?? []
+    const identity = !main && await treeIdentity(path).catch(() => null)
+    const owned = Boolean(identity && record?.identity === identity && record.branch === branch && record.root === context.root &&
+      path === join(poolOf(context.root), worktreeName(branch ?? '')))
+    const status = main || identity ? await git(['-C', path, 'status', '--porcelain', '-z', '--untracked-files=normal', '--ignore-submodules=none',
+      ...(owned ? ['--ignored=matching'] : [])], [0, 128], context.filters).catch(() => null) : null
+    const dirty = status?.exitCode === 0 && status.stdout.split('\0').some(line => line && !line.startsWith('!! '))
+    const ignored = status?.stdout.split('\0').some(line => line.startsWith('!! '))
+    const ownerOpen = users.length > 0
+    let verdict = /** @type {any} */ (removable(entry, { record, dirty, current, ownerOpen, main }))
+    if (verdict.ok && (usage.unknown || !owned || entry.prunable || status?.exitCode !== 0 || !source)) verdict = { ok: false, reason: 'unknown' }
+    if (verdict.ok && ignored) verdict = { ok: false, reason: 'ignored' }
+    if (verdict.ok && !await visibleIndex(git, path)) verdict = { ok: false, reason: 'hidden' }
+    if (verdict.ok) {
+      const directory = (await git(['-C', path, 'rev-parse', '--absolute-git-dir'])).stdout.trim()
+      if (await operationActive(directory, ['index.lock', 'BISECT_START'])) verdict = { ok: false, reason: 'busy' }
+    }
+    const merged = Boolean(verdict.ok && branch && source?.baseHead && (await git(['merge-base', '--is-ancestor', head, source.baseHead], [0, 1, 128])).exitCode === 0)
+    const token = owned ? fingerprint([source?.token, identity, head, branch, path, record?.createdAt]) : undefined
+    return { path, display: homePath(path), branch, head, main, current, dirty, users, token, fig: Boolean(record), ownerOpen, removable: verdict, merged }
+  }
+  const worktrees = []
+  for (let i = 0; i < list.length; i += 12) worktrees.push(...await Promise.all(list.slice(i, i + 12).map((entry, n) => inspect(entry, i + n))))
+  return { source, worktrees }
 }
 
 let registryQueue = Promise.resolve()

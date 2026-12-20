@@ -4,7 +4,7 @@ import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { listenLoopback } from './loopback-server'
 import { errorText } from '../../harness/shared/log'
-import { CoworkAuthorizationExpired, modelProxyMethod, problemCode, type TeamAuthorization } from './cowork-session'
+import { CoworkAuthorizationExpired, modelProxyMethod, problemCode, readLimited, type TeamAuthorization } from './cowork-session'
 import { tr } from './language'
 
 // The team edition's organization models (Fig Cowork Desktop contract §8, QA29). DSH's `cowork` and `cowork-chat` routes
@@ -40,9 +40,13 @@ function proxyError(res: ServerResponse, status: number, code: string, message: 
     .end(JSON.stringify({ error: { type: 'cowork_model_proxy', code, message } }))
 }
 
-/** Cowork's `error.code` of a refused call, from a JSON body read whole (Cowork's errors are small). */
-async function refusalCode(response: Response): Promise<{ code?: string, body: Buffer }> {
-  const body = Buffer.from(await response.arrayBuffer())
+/**
+ * Cowork's `error.code` of a refused call, from a JSON body of at most 64 KB (Cowork's errors are small). A larger body is
+ * cancelled at the source and comes back as `body: undefined`, never buffered or written back whole (audit F-7).
+ */
+export async function refusalCode(response: Response): Promise<{ code?: string, body?: Buffer }> {
+  const body = await readLimited(response)
+  if (!body) return {}
   try {
     const payload = JSON.parse(body.toString('utf8'))
     // The proxy's own errors ({error:{code}}), or a problem+json refusal before the proxy (the plugin credential check).
@@ -120,6 +124,10 @@ export async function startCoworkModelForwarder(options: ModelForwarderOptions) 
         })
         if (response.status !== 401) break
         const refused = await refusalCode(response)
+        if (!refused.body) {
+          log?.(`Cowork model proxy ${path}: 401 body over the limit`)
+          return proxyError(res, 401, 'unauthenticated', tr('Fig Cowork 拒绝了这次模型调用。', 'Fig Cowork refused this model call.'))
+        }
         if (attempt === 0 && refused.code && resign.has(refused.code)) continue
         // An early-ended credential (code review 1): one new one, then the request again; a second refusal goes back to DSH.
         if (attempt === 0 && (refused.code === 'plugin_credential_expired' || refused.code === 'plugin_credential_superseded')) { renew = true; continue }

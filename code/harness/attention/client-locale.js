@@ -45,7 +45,7 @@ const zh = {
   'dynamics.hasUnreadResults': '有未读结果',
   'dynamics.executing': '正在执行',
   'dynamics.undo': '撤销',
-  'dynamics.yourAttention': '需要你处理',
+  'dynamics.yourAttention': '需你处理',
   'dynamics.blocksOnThisPage': '本页区块',
   'dynamics.sessionsMayAppearInMultiple': '同一会话可出现在多组',
   'dynamics.noSessions': '暂无会话',

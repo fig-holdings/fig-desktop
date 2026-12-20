@@ -6,6 +6,31 @@
 // button is matched by its zh/en aria-label, which DSH leaves no attribute for.
 export const pageCss = `
 [data-fig-brand] { user-select: none; -webkit-user-drag: none; }
+/* DSH 0.3 reserves composer height even beside the editor. Only a dock has its own lane. */
+aside[data-session-panel="docked"][data-fig-clear-composer] { max-height: calc(var(--dsh-conversation-viewport-height, 100dvh) - 24px); }
+[data-chat-aside]:has([data-fig-clear-composer]) { z-index: 10; }
+[data-slot="main.conversation"]:has(header [data-fig-subagents]) [data-session-panel-section="subagents"] { display: none; }
+header:has([data-fig-subagents]) [data-session-panel-toggle] > span:has([data-plugin="@deepseek-ai/dsh-client-ui-subagent"]) { display: none; }
+/* Restore the list glyph if the only running activity moved to its own trigger. */
+header:has([data-fig-subagents]) [data-session-panel-toggle]:not(:has(> span:not([data-collapsed]) [data-slot="conversation.session.panel.activity.icon"]:not([data-plugin="@deepseek-ai/dsh-client-ui-subagent"]))) > span:first-child[data-collapsed] { grid-template-columns: 1fr; opacity: 1; width: 28px; visibility: visible; }
+@media (max-width: 560px) {
+  /* DSH's offscreen resize handle can scroll the overflow:hidden shell horizontally on focus. */
+  [data-slot="main.conversation"] > [data-phase]:has([data-width-handle]) { overflow: clip; }
+  [data-sidebar-collapsed] [data-slot="main.conversation"] header[data-window-drag] { gap: 4px !important; padding-right: 6px !important; }
+  [data-sidebar-collapsed] header .fig-header-project { display: none !important; }
+  [data-sidebar-collapsed] header [data-slot="conversation.session.header"] > :first-child > :first-child { padding-left: 42px; }
+  [data-sidebar-collapsed] header [data-plugin="@deepseek-ai/dsh-client-ui-agent-preset"] > span { font-size: 0; gap: 0; }
+}
+[data-fig-subagents], [data-fig-agent-list] button { -webkit-app-region: no-drag; display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 6px; border: 0; border-radius: 6px; color: var(--dsw-alias-label-primary); background: transparent; cursor: pointer; font: inherit; font-size: 13px; }
+[data-fig-subagents]:hover, [data-fig-agent-list] button:enabled:hover { background: var(--dsw-alias-interactive-bg-hover); }
+[data-fig-subagents][data-active] svg, [data-fig-agent-list] [data-fig-agent-state="running"] button small { color: var(--dsw-alias-state-business-primary); }
+[data-fig-agent-list] { position: fixed; inset: 42px auto auto 8px; margin: 0; padding: 6px; box-sizing: border-box; width: min(300px, 100vw - 16px); max-height: min(480px, 100dvh - 68px); overflow: auto; border-radius: 12px; border: .5px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1); box-shadow: 0 8px 24px #0002; color: var(--dsw-alias-label-primary); -webkit-app-region: no-drag; }
+[data-fig-agent-list] strong { display: block; font-size: 13px; padding: 6px; }
+[data-fig-agent-list] > div { display: flex; align-items: center; }
+[data-fig-agent-list] button:first-child { flex: 1; min-width: 0; justify-content: space-between; height: 32px; }
+[data-fig-agent-list] button:disabled { cursor: default; }
+[data-fig-agent-list] button span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+[data-fig-agent-list] button small { flex: none; color: var(--dsw-alias-label-secondary); }
 
 /*
  * The top row Fig adds over the sidebar: the product title (desktop-brand), Back/Forward (client-navigation.js) and the
@@ -189,6 +214,7 @@ html:not([data-fig-fullscreen]) {
   > nav { padding-top: 8px; }
   > nav > div { display: flex; flex-direction: column; }
   > nav [data-fig-settings-hidden] { display: none !important; }
+  [data-fig-settings-row-hidden] { display: none !important; }
   > nav [data-fig-settings-group] { order: 1; }
   > nav [data-fig-settings-group-first] { margin-top: 30px; position: relative; overflow: visible; }
   > nav [data-fig-settings-group-first]::before {

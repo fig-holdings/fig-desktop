@@ -7,7 +7,7 @@ import { isolatedDevEnvironment } from '../scripts/dev-isolation.mjs'
 import { isolatedProfile, launchFig, until, workbenchPage } from '../scripts/isolated-fig.mjs'
 import { exited, profileLifecycle } from '../scripts/verification-lifecycle.mjs'
 
-const evidence = fileURLToPath(new URL('../../work/verification/t3-b1-b2/', import.meta.url))
+const evidence = process.argv.find(arg => arg.startsWith('--evidence='))?.slice(11) ?? fileURLToPath(new URL('../../work/verification/t3-b1-b2/', import.meta.url))
 const report = { status: 'fail', checks: [] }
 const wait = (fn, message) => until(fn, { timeout: 10_000, interval: 35, message })
 

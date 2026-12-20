@@ -203,3 +203,45 @@ test('an early-ended plugin credential is renewed once and the call sent again; 
   assert.deepEqual(local.signed.slice(2).map(item => item.renew ?? false), [false, true])
   assert.deepEqual(expired, [], 'not a sign-in failure by itself: a refused renewal is')
 })
+
+test('an oversized 401 body is cancelled before it is read whole and never written back (audit F-7)', async t => {
+  const chunk = Buffer.alloc(64 * 1024, 'x')
+  const total = 8 * 1024 * 1024
+  let finished: Promise<{ sent: number, complete: boolean }> | undefined
+  const cowork = await upstream((_seen, res) => {
+    res.writeHead(401, { 'content-type': 'text/plain' })
+    finished = (async () => {
+      let sent = 0
+      while (sent < total && !res.destroyed) {
+        sent += chunk.length
+        if (!res.write(chunk)) await new Promise(resolve => { res.once('drain', resolve); res.once('close', resolve) })
+      }
+      if (!res.destroyed) res.end()
+      await new Promise(resolve => res.writableFinished || res.destroyed ? resolve(undefined) : res.once('close', resolve))
+      return { sent, complete: res.writableFinished }
+    })()
+  })
+  const expired: string[] = []
+  const local = await forwarder(cowork.origin, { expired: code => expired.push(code) })
+  t.after(() => { local.close(); cowork.close() })
+  const answer = await fetch(local.url + '/model/v1/chat/completions', { method: 'POST', body: '{"model":"m"}', headers: { authorization: 'Bearer ' + key } })
+  assert.equal(answer.status, 401)
+  const text = await answer.text()
+  assert.ok(text.length < 1024, 'a fixed short error, not the upstream body')
+  assert.ok(!text.includes('xxxx'))
+  assert.equal(JSON.parse(text).error.code, 'unauthenticated')
+  assert.equal(local.signed.length, 1, 'not signed again for an unreadable refusal')
+  assert.deepEqual(expired, [])
+  const upstreamSide = await finished!
+  assert.equal(upstreamSide.complete, false, 'Cowork\'s side was cut off before the whole body was taken')
+})
+
+test('a small 401 refusal is still read and written back as it is (audit F-7)', async t => {
+  const cowork = await upstream((_seen, res) => res.writeHead(401, { 'content-type': 'application/json' }).end('{"error":{"code":"device_revoked"}}'))
+  const local = await forwarder(cowork.origin)
+  t.after(() => { local.close(); cowork.close() })
+  const answer = await fetch(local.url + '/model/v1/chat/completions', { method: 'POST', body: '{}', headers: { authorization: 'Bearer ' + key } })
+  assert.equal(answer.status, 401)
+  assert.equal(await answer.text(), '{"error":{"code":"device_revoked"}}')
+  assert.equal(cowork.seen.length, 1)
+})

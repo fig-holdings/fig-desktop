@@ -62,9 +62,12 @@ export function agentCommand(agent, cwd, outFile) {
   }
   if (agent === 'claude') {
     // claude -p: only the read-only built-in tools, no MCP servers, and anything else is refused without
-    // asking, so the user's own allow rules or default mode cannot let a review change files.
+    // asking, so the user's own allow rules or default mode cannot let a review change files. The reviewed folder's
+    // own automation does not run either: its project and local settings files are not loaded (only the user's),
+    // and hooks are switched off, since a hook is a command Claude Code runs itself, outside the read-only tools.
     return { file: 'claude', args: ['-p', '--output-format', 'text', '--tools', 'Read,Grep,Glob', '--allowedTools', 'Read,Grep,Glob',
-      '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--permission-mode', 'dontAsk'] }
+      '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--permission-mode', 'dontAsk',
+      '--setting-sources', 'user', '--settings', '{"disableAllHooks":true}'] }
   }
   throw new Error(`unknown agent "${agent}" (use "codex" or "claude")`)
 }

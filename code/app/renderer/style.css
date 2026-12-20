@@ -8,8 +8,8 @@
   color-scheme: light dark;
   /* Brand colors from the Fig visual identity (see assets/brand/provenance.json). */
   --ink: #14161b; --paper: #f3f1ec; --signal: #ff6a1a;
-  /* Match the DSH workbench's built-in --dsw-alias-bg-base. */
-  --canvas: light-dark(#fff, #151517); --surface: light-dark(#fff, #1d2026);
+  /* Match the workbench canvas (--dsw-alias-bg-base) as fig-skin sets it (Cowork A-2). */
+  --canvas: light-dark(#f5f7fa, #121417); --surface: light-dark(#fff, #1d2026);
   --text: light-dark(var(--ink), var(--paper)); --muted: light-dark(#666a72, #aeb1b8);
   --line: light-dark(#d9dadd, #34373e); --tint: light-dark(#eceef1, #24272e);
   --focus: light-dark(#b44700, #ff9b62); --danger: light-dark(#b43f34, #ffb2a3);

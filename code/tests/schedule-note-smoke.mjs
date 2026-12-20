@@ -13,12 +13,12 @@ const text = {
 }
 let app, page, passed = false
 const checks = [], errors = []
+// The account menu's 界面语言 (Fig hides DSH's language row in General settings).
 async function toEnglish() {
-  await app.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('fig-settings').click())
-  await page.getByRole('button', { name: '通用设置', exact: true }).click()
-  await page.locator('button[aria-haspopup="menu"]', { hasText: '中文' }).first().click()
-  await page.getByRole('menu').last().getByRole('menuitem', { name: 'English', exact: true }).click()
-  await page.locator('[data-shortcut-modal="settings"]').getByRole('button', { name: 'Close', exact: true }).click()
+  await page.locator('[data-slot="sidebar"]').getByRole('button', { name: /^(登录|Sign in)$/ }).click()
+  await page.getByRole('menuitem', { name: '界面语言', exact: true }).hover()
+  await page.locator('[role="menu"][data-fig-more="locale"]').getByRole('menuitemradio', { name: 'English', exact: true }).click()
+  await page.waitForFunction(() => document.documentElement.lang.startsWith('en'))
 }
 async function check(lang) {
   const tasks = page.locator('[data-testid="task-manager-page"]')
@@ -40,7 +40,9 @@ try {
   app = await launchFig(env)
   page = await openWorkbench(app)
   page.on('pageerror', error => errors.push(error.message))
-  await page.locator('[data-slot="sidebar"]').getByText('自动化任务', { exact: true }).first().click()
+  // 自动化任务 is in the sidebar's 更多 menu (DSH 0.3's sidebar keeps 任务动态 and 插件 pinned).
+  await page.locator('[data-slot="sidebar"]').getByRole('button', { name: '更多', exact: true }).first().click()
+  await page.getByRole('menuitem', { name: '自动化任务', exact: true }).click()
   await check('zh')
   await toEnglish()
   await check('en')

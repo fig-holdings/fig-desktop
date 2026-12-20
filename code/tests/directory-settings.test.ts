@@ -224,6 +224,35 @@ test('an unsupported release or registry format fails before confirmation and be
   assert.deepEqual(events, ['confirm', 'stop', 'restart'])
 })
 
+test('a default workspace whose DSH record cannot be written leaves the saved choice as it was (review 15, A3)', async t => {
+  const f = await fixture(t), original = await workspaceFixture(f.home, f.startup), path = join(f.home, 'storages/workspace.json')
+  await writeRecord(path, {...original, unit: {name: 'workspace', version: 99}})
+  await assert.rejects(f.settings.commit('defaultWorkspace', f.target, f.current, verifiedDsh[0]), /WORKSPACE_FORMAT_UNSUPPORTED/)
+  assert.equal((await f.settings.read()).defaultWorkspace, undefined)
+})
+
+test('a default workspace set apart from the startup folder is saved, and 跟随启动目录 drops it (Cowork #62)', async t => {
+  const f = await fixture(t), path = join(f.home, 'storages/workspace.json')
+  await workspaceFixture(f.home, f.startup)
+  const events: string[] = [], details: string[] = []
+  const deps = {settings: f.settings, current: f.current, release: verifiedDsh[0], valid: () => true, defaultWorkspace: async () => f.startup,
+    idle: async () => true, choose: async () => ({canceled: false, filePaths: [f.target]}),
+    confirm: async (options: any) => {details.push(options.detail); return {response: 0}},
+    stop: async () => {events.push('stop')}, resume: async () => {events.push('resume')}, restart: () => {events.push('restart')}}
+  await configureDirectory('followStartup', deps)
+  assert.deepEqual(events, [], 'nothing to drop while it follows')
+  await configureDirectory('defaultWorkspace', deps)
+  const target = await realpath(f.target)
+  assert.equal((await f.settings.read()).defaultWorkspace, target)
+  const registry = JSON.parse(await readFile(path, 'utf8'))
+  assert.equal(registry.tables.workspaces[registry.global.defaultWorkspaceId].path, target)
+  assert.match(details.at(-1)!, /不再跟随启动目录/)
+  await configureDirectory('followStartup', deps)
+  assert.equal((await f.settings.read()).defaultWorkspace, undefined)
+  assert.match(details.at(-1)!, /跟随启动目录/)
+  assert.deepEqual(events, ['stop', 'restart', 'stop', 'restart'])
+})
+
 test('native migration warning defaults to cancel; cancellation and active tasks never stop the service', async t => {
   const f = await fixture(t), events: string[] = []
   const deps = {settings: f.settings, current: f.current, release: launchDsh, valid: () => true, defaultWorkspace: async () => f.startup,
@@ -280,4 +309,73 @@ test('the extra skill folder is set and cleared through confirmed native actions
   await writeFile(f.settings.skills, '{broken')
   assert.equal(await f.settings.readSkillDirectory(), undefined, 'an unreadable file leaves the feature off')
   assert.deepEqual(directoryAction('fig-settings://directory/clearSkillDirectory/' + 'c'.repeat(32)), {kind: 'clearSkillDirectory', nonce: 'c'.repeat(32)})
+})
+
+test('a team Profile (方案 v2): its data folder stays Fig\'s; a startup folder overlapping the personal one is saved once confirmed', async t => {
+  const f = await fixture(t), events: string[] = []
+  const nested = join(f.startup, 'team'); await mkdir(nested)
+  const teamSettings = new DirectorySettings(join(f.home, 'fig', 'directories'))
+  let detail = ''
+  const deps = {settings: teamSettings, current: f.current, team: {personalStartup: f.startup}, release: launchDsh, valid: () => true,
+    defaultWorkspace: async () => f.startup, idle: async () => true, choose: async () => ({canceled: false, filePaths: [nested]}),
+    confirm: async (options: any) => {events.push('confirm:' + options.buttons[0]); detail = options.detail; return {response: 0}},
+    stop: async () => {events.push('stop')}, resume: async () => {events.push('resume')}, restart: () => {events.push('restart')}}
+  for (const kind of ['dshHome', 'restoreDshHome'] as const) {
+    await configureDirectory(kind, {...deps, choose: async () => {throw Error('the team data folder opens no chooser')}})
+  }
+  assert.deepEqual(events, [], 'the team data folder is not changed')
+  await configureDirectory('startup', deps)
+  assert.deepEqual(events, ['confirm:仍然使用并重启', 'stop', 'restart'])
+  assert.match(detail, /汇总到团队项目/)
+  assert.equal((await teamSettings.read()).startup, nested)
+  assert.deepEqual(await f.settings.read(), {schema: 1}, 'the personal settings are untouched')
+  // A folder apart from the personal one is saved as usual.
+  events.length = 0
+  await configureDirectory('startup', {...deps, choose: async () => ({canceled: false, filePaths: [f.target]})})
+  assert.deepEqual(events, ['confirm:保存并重启', 'stop', 'restart'])
+  assert.doesNotMatch(detail, /汇总到团队项目/)
+})
+
+test('audit F-11: a folder swapped after the confirmation is refused for startup, skills, default workspace and migration', async t => {
+  for (const kind of ['startup', 'skillDirectory', 'defaultWorkspace', 'dshHome'] as const) {
+    const f = await fixture(t)
+    const parent = join(f.base, 'parent'), other = join(f.base, 'other')
+    await mkdir(join(parent, 'chosen'), {recursive: true}); await mkdir(join(other, 'chosen'), {recursive: true})
+    let restarted = 0, resumed = 0
+    const deps = {settings: f.settings, current: f.current, release: launchDsh, defaultWorkspace: async () => undefined,
+      idle: async () => true, valid: () => true, stop: async () => {}, resume: async () => { resumed++ }, restart: () => { restarted++ },
+      choose: async () => ({canceled: false, filePaths: [join(parent, 'chosen')]}),
+      // While the dialog is open, the chosen folder's parent is replaced by a link to another folder.
+      confirm: async (options: any) => {
+        assert.match(options.detail, new RegExp(join(parent, 'chosen').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+        await rename(parent, parent + '-old'); await symlink(other, parent)
+        return {response: 0}
+      }}
+    const registry = kind === 'defaultWorkspace' ? await readFile((await workspaceFixture(f.home, f.startup), join(f.home, 'storages/workspace.json'))) : undefined
+    await assert.rejects(configureDirectory(kind, deps as any), /DIRECTORY_UNAVAILABLE/, kind)
+    if (registry) assert.deepEqual(await readFile(join(f.home, 'storages/workspace.json')), registry, 'the workspace registry is unchanged')
+    assert.equal(restarted, 0, kind)
+    const preferences = await f.settings.read()
+    assert.equal(preferences.startup, undefined, kind); assert.equal(preferences.dshHome, undefined, kind)
+    assert.equal(await f.settings.readSkillDirectory(), undefined, kind)
+    assert.deepEqual(await readdir(join(other, 'chosen')), [], `${kind}: nothing was copied into the other folder`)
+  }
+})
+
+test('audit F-11: a migration whose target is swapped after the copy does not switch to it', async t => {
+  const f = await fixture(t)
+  const parent = join(f.base, 'parent'), other = join(f.base, 'other')
+  await mkdir(join(parent, 'chosen'), {recursive: true}); await mkdir(other)
+  const chosen = join(parent, 'chosen')
+  const settings = new DirectorySettings(f.userData, async (source, dest, options) => {
+    await copyDirectoryContents(source, dest, options)
+    // After the copy, the same bytes appear behind the confirmed path, in another directory.
+    await mkdir(join(other, 'chosen'))
+    execFileSync('cp', ['-Rp', dest + '/.', join(other, 'chosen')])
+    await rename(parent, parent + '-old'); await symlink(other, parent)
+  })
+  const {confirmedDirectory} = await import('../app/main/directory-settings')
+  const confirmed = await confirmedDirectory(chosen)
+  await assert.rejects(settings.commit('dshHome', confirmed, f.current, launchDsh), /DIRECTORY_UNAVAILABLE/)
+  assert.equal((await settings.read()).dshHome, undefined, 'the active home is unchanged')
 })

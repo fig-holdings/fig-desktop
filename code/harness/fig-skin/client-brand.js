@@ -22,13 +22,13 @@ export const brandTokens = Object.fromEntries(Object.entries({
   'button-primary-dimmed': ['#ffd6bd', '#6b351b']
 }).map(([key, [light, dark]]) => [`--dsw-alias-${key}`, {light, dark}]))
 
-// Dark mode keeps two surfaces and two text greys. Surfaces:
-// the page (bg-base) and the sidebar's fill, which every card, panel, composer card and popover takes instead of
-// DSH's layer-1/layer-2 and input-major; depth comes from DSH's borders and hover tint. Controls drawn with layer-3
-// or brand fills are untouched. Text, as white opacity (user 2026-11-20):
-// primary 95%, secondary 50% (about openllm.sh's muted #8a8a8a on either surface); tertiary and caption (placeholders,
-// hints) fold into secondary. Light (§4.3 items 7, 8) keeps three surfaces: the sidebar #f9fafb, the page bg-base
-// #f5f6f7 (DSH's neutral-bluish-60, its module-platform fill) and white cards; text is black 95% and 60%.
+// Neutral colours: Cloud White in light, Graphite in dark, following the system (Cowork A-2 token table,
+// fig-cowork/outputs/astra-ui-v2.1/dsh-tokens.md; user 2026-12-18: Fig changes neutrals only). Brand, business,
+// deep-diving, focus, state and skeleton colours stay DSH's or brandTokens'. Graphite keeps two surfaces (user
+// 2026-11-20): the page #121417 and the sidebar fill #181B20, which layer-1, layer-2 and input-major also take.
+// Text has two greys in both themes: secondary, tertiary and caption share the muted colour. Light's sidebar
+// #EDF1F6 is darker than its page #F5F7FA. The segmented control's track (specific-selector) takes the hover colour
+// (Cowork 2026-12-19). Personal and team use the same values.
 // DSH's Plugins page paints no page background, so it showed the frame's sidebar fill under a sticky header whose
 // ::before paints bg-base, a visible seam in dark. brandCss gives its panel bg-base in both themes (user 2026-11-20).
 // Local adaptation on DSH 0.2.2-rc.5's section[data-plugin-panel]; remove once DSH paints the page itself.
@@ -38,25 +38,22 @@ export const brandTokens = Object.fromEntries(Object.entries({
 // DSH's module panel ([data-global-panel]: 任务动态, 插件, 自动化任务) has the conversation body's 12px corner and line
 // but does not clip, so the page's own square background hid the corner. overflow:clip (no scroll container, sticky
 // headers unaffected) shows it like 新会话 (user 2026-11-20); remove once DSH clips the panel itself.
-export const surfaceTokens = {
-  ...Object.fromEntries(['--dsw-alias-bg-layer-1', '--dsw-alias-bg-layer-2', '--dsw-specific-input-major']
-    .map(name => [name, {light: 'var(--dsw-static-neutral-bluish-00)', dark: 'var(--dsw-specific-sidebar-fill)'}])),
-  '--dsw-alias-bg-base': {light: 'var(--dsw-static-neutral-bluish-60)', dark: 'var(--dsw-static-neutral-bluish-950)'},
-  '--dsw-alias-label-primary': {light: 'rgba(0, 0, 0, .95)', dark: 'rgba(255, 255, 255, .95)'},
-  '--dsw-alias-label-secondary': {light: 'rgba(0, 0, 0, .6)', dark: 'rgba(255, 255, 255, .5)'},
-  '--dsw-alias-label-tertiary': {light: 'rgba(0, 0, 0, .6)', dark: 'rgba(255, 255, 255, .5)'},
-  '--dsw-alias-label-caption': {light: 'rgba(0, 0, 0, .6)', dark: 'rgba(255, 255, 255, .5)'}
-}
-
-// Personal and team use the same surface tokens. Keep the team's previous
-// light-mode border and hover alpha values on the DSH theme element.
-const teamLightCss = `
-:root[data-fig-team] body:not([data-ds-dark-theme]){
-  --dsw-alias-border-l2:#0000001a;
-  --dsw-alias-border-l3:#0000001f;
-  --dsw-alias-interactive-bg-hover:#2631480f;
-}
-`
+export const surfaceTokens = Object.fromEntries(Object.entries({
+  'alias-bg-base': ['#F5F7FA', '#121417'],
+  'alias-bg-layer-1': ['#FFFFFF', '#181B20'],
+  'alias-bg-layer-2': ['#FFFFFF', '#181B20'],
+  'specific-sidebar-fill': ['#EDF1F6', '#181B20'],
+  'specific-input-major': ['#FFFFFF', '#181B20'],
+  'alias-interactive-bg-hover': ['#E8EEF5', '#303640'],
+  'alias-border-l1': ['#DFE5ECA8', '#323841A8'],
+  'alias-border-l2': ['#DFE5EC', '#323841'],
+  'alias-border-l3': ['#C6CEDA', '#46505E'],
+  'alias-label-primary': ['#171D27', '#F1F4F9'],
+  'alias-label-secondary': ['#566477', '#A8B4C5'],
+  'alias-label-tertiary': ['#566477', '#A8B4C5'],
+  'alias-label-caption': ['#566477', '#A8B4C5'],
+  'specific-selector': ['#E8EEF5', '#303640']
+}).map(([key, [light, dark]]) => [`--dsw-${key}`, {light, dark}]))
 
 // Only prose emphasis and inline code use the brand text colour.
 export const brandCss = `
@@ -115,7 +112,7 @@ export function installBrand(ctx, profile) {
   let active = true, stopPill = () => {}
   void profile?.ready.then(value => {
     if (!active || value?.edition !== 'team') return
-    style.textContent = brandCss + teamLightCss + navPillCss
+    style.textContent = brandCss + navPillCss
     document.documentElement.setAttribute('data-fig-team', '')
     stopPill = installNavPill()
   })

@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { cleanUp, isolatedProfile, launchFig, workbenchPage } from '../scripts/isolated-fig.mjs'
 import { dshLauncher, testedDsh } from './helpers/dsh-launcher.mjs'
+import { pnpmShim } from '../app/main/pnpm-shim.ts'
 
 // Threshold ③ e: a plugin that duplicates a Fig feature is pointed out before install (添加插件) and after (the Plugins
 // page), and nothing is blocked. Installs @michengai/dsh-btw from the npm registry into an isolated profile.
@@ -15,7 +16,9 @@ await mkdir(evidence, { recursive: true })
 const launcher = await dshLauncher(await testedDsh())
 assert.ok(launcher, 'Build Fig once to cache the DSH under test')
 const { profile, dshHome, env } = await isolatedProfile('plugin-overlap')
-await promisify(execFile)(process.execPath, [launcher, 'plugin', '--profile', 'web', 'add', '@michengai/dsh-btw'], { env: { ...env, DSH_HOME: dshHome }, cwd: profile, timeout: 300_000 })
+// DSH's plugin manager runs pnpm; Fig's own pnpm (app/main/pnpm-shim.ts) first on PATH, as Fig starts DSH.
+const path = [await pnpmShim(join(dirname(process.execPath), 'npx'), join(profile, 'pnpm-shim'), env.PATH ?? process.env.PATH ?? ''), env.PATH ?? process.env.PATH ?? ''].join(delimiter)
+await promisify(execFile)(process.execPath, [launcher, 'plugin', '--profile', 'web', 'add', '@michengai/dsh-btw'], { env: { ...env, PATH: path, DSH_HOME: dshHome }, cwd: profile, timeout: 300_000 })
 // Turning DSH's experimental Forge on from the Plugins page adds its bundle to the profile; do the same here.
 const manifestPath = join(dshHome, 'profiles/web/package.json')
 const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))

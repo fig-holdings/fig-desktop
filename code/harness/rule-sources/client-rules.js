@@ -21,7 +21,7 @@ export function ruleComponents({createElement: h, useState, useEffect}, primitiv
         requestAnimationFrame(() => { request = {sessionId, focus}; emit() })
       }}, t('rules.ruleSources'))
   }
-  const status = value => ({included: t('rules.included'), truncated: t('rules.truncated'), 'omitted-size': t('rules.tooLargeNotRead'), 'omitted-budget': t('rules.omittedByBudget')})[value] ?? t('rules.unknown')
+  const status = value => ({included: t('rules.included'), truncated: t('rules.truncated'), 'omitted-size': t('rules.tooLargeNotRead'), 'omitted-budget': t('rules.omittedByBudget'), 'skipped-outside': t('rules.skippedOutside'), 'skipped-not-file': t('rules.skippedNotFile')})[value] ?? t('rules.unknown')
   function RuleDialog() {
     const [target, setTarget] = useState(request)
     const [state, setState] = useState({})

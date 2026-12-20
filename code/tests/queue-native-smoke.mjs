@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { isolatedProfile, launchFig, workbenchPage, cleanUp, until } from '../scripts/isolated-fig.mjs'
@@ -29,7 +29,7 @@ try {
   // placeholder cannot call a real model; cancel it before installing the controlled step gate.
   await rpc('followup', { id, text: 'Initialize the synthetic native UI fixture.' })
   const row = page.getByText('Synthetic queue fixture', { exact: true }).first()
-  if (!await row.isVisible().catch(() => false)) await page.getByText('默认工作区', { exact: true }).first().click()
+  if (!await row.isVisible().catch(() => false)) await page.getByText(basename(state.documents), { exact: true }).first().click()
   await row.click({ timeout: 10000 })
   await rpc('cancel', { id })
   await wait(async () => !(await rpc('state', { id })).running)

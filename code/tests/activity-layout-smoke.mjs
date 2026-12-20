@@ -6,6 +6,9 @@ import {isolatedProfile,launchFig,workbenchPage,cleanUp,until} from '../scripts/
 const evidence=fileURLToPath(new URL('../../work/verification/activity-layout/',import.meta.url));await mkdir(evidence,{recursive:true})
 const state=await isolatedProfile('activity-layout',{extraEnv:p=>({GROK_HOME:join(p,'grok'),GROK_AUTH_PATH:join(p,'grok/auth.json'),CODEX_HOME:join(p,'codex')})})
 await writeFile(join(state.dshHome,'profiles/web/cordis.patch.yml'),JSON.stringify([{id:'workspace-controller',config:{documentsDirectory:state.documents}},{insert:[{id:'handoff-probe',name:fileURLToPath(new URL('./fixtures/handoff-probe.mjs',import.meta.url))},{id:'activity-probe',name:fileURLToPath(new URL('./fixtures/activity-probe.mjs',import.meta.url))}]}]))
+// The project filter is off by default (user 2026-12-09); this smoke checks it, so its Profile turns it on.
+const descriptorPath=join(state.dshHome,'fig/profile.json'),descriptor=JSON.parse(await readFile(descriptorPath,'utf8').catch(()=>'{}'))
+await writeFile(descriptorPath,JSON.stringify({...descriptor,shell:{...descriptor.shell,activity:{filter:true}}}))
 let app,page,passed=false;const checks=[]
 async function rpc(prefix,endpoint,payload={}){return page.evaluate(async({prefix,endpoint,payload})=>{const r=await(await fetch(prefix+'/'+endpoint,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)})).json();if(!r.ok)throw new Error(JSON.stringify(r.error));return r.value},{prefix,endpoint,payload})}
 const probe=(e,p)=>rpc('/handoff-probe',e,p),fixture=(e,p)=>rpc('/activity-probe',e,p),info=()=>rpc('/fig-attention','dynamics')

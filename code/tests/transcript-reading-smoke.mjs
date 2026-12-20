@@ -1,6 +1,6 @@
 // Reading a long conversation: earlier history loads by itself as the reader scrolls up (no 「加载更早」 click), and
-// DSH's turn rail shows at the left edge in Fig's usual layout (right sidebar open), clear of the text, with its
-// hover preview to its right. Offline: a synthetic model answers 60 turns; Fig restarts so only the newest page loads.
+// DSH's turn rail is DSH's own (Fig adds no rule to it; user 2026-12-15): in a wide window it shows at the left edge,
+// clear of the text, with its hover preview to its right. Offline: a synthetic model answers 60 turns; Fig restarts so only the newest page loads.
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { isolatedProfile, launchFig, workbenchPage, cleanUp, until } from '../scripts/isolated-fig.mjs'
@@ -47,7 +47,10 @@ try {
   checks.noLoadWhileFollowing = Math.min(...await questions()) === checks.initialEarliest
   assert.ok(checks.noLoadWhileFollowing)
 
-  // The rail: shown at the left edge, clear of the text, preview to its right on hover.
+  // The rail: DSH 0.3 shows it in the conversation's left margin once that margin is 74px wide, so a wide window.
+  checks.noFigRailRules = await page.locator('#fig-transcript-style').count() === 0
+  assert.ok(checks.noFigRailRules, 'Fig leaves the rail to DSH')
+  await page.setViewportSize({ width: 2200, height: 900 })
   const rail = main.locator('nav[class*="_frame"]')
   await rail.waitFor({ timeout: 10_000 })
   const box = await page.evaluate(() => {
@@ -78,6 +81,7 @@ try {
   assert.ok(checks.previewOpaque)
   await page.screenshot({ path: join(evidence, 'rail-preview.png') })
   await page.mouse.move(700, 450)
+  await page.setViewportSize({ width: 1440, height: 900 })
 
   // Scrolling up loads every earlier page without the button being pressed.
   let clicked = false

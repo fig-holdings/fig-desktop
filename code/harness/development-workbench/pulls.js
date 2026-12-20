@@ -1,11 +1,12 @@
 import { access, constants } from 'node:fs/promises'
 import { normalizeCheck, ciSummary, failedCheck, activeCheck } from './ci.js'
+import { isSha, mergeReady, parsePullUrl } from './actions.js'
 
 // 关联 PR: the user's open pull requests in the repository, read with the GitHub CLI already signed in on this Mac.
 // `gh` runs as a host process, as DSH's forge GitHub provider runs it: it reads the code host, not the workspace, so the
 // Session's file sandbox does not apply. It only lists; nothing is written to GitHub or the repository.
 
-const FIELDS = 'number,title,url,headRefName,baseRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,isDraft,reviewDecision,mergeable,statusCheckRollup'
+const FIELDS = 'number,title,url,headRefName,baseRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,isDraft,reviewDecision,mergeable,statusCheckRollup,additions,deletions'
 const PR_LIMIT = 30
 
 /**
@@ -46,6 +47,7 @@ export function shapePulls(json, branch, repo) {
         : pull.isCrossRepository === true ? undefined : baseRepository)
     return {
     number: Number(pull.number), title: String(pull.title ?? ''), url: String(pull.url ?? ''), branch: String(pull.headRefName ?? ''),
+    ...([pull.additions, pull.deletions].every(n => Number.isSafeInteger(n) && n >= 0) ? { added: pull.additions, deleted: pull.deletions } : {}),
     base: String(pull.baseRefName ?? ''), head: String(pull.headRefOid ?? ''), repo: repoOf(String(pull.url ?? '')),
     open: pull.state === undefined || pull.state === 'OPEN', closed: pull.state === 'MERGED' ? 'merged' : pull.state === 'CLOSED' ? 'closed' : null,
     draft: Boolean(pull.isDraft), mergeable: String(pull.mergeable ?? ''), reviewDecision: String(pull.reviewDecision ?? ''),
@@ -54,7 +56,7 @@ export function shapePulls(json, branch, repo) {
     checks: (Array.isArray(pull.statusCheckRollup) ? pull.statusCheckRollup : []).map(normalizeCheck).sort((a, b) => Number(failedCheck(b)) - Number(failedCheck(a))),
     ci: ciSummary((Array.isArray(pull.statusCheckRollup) ? pull.statusCheckRollup : []).map(normalizeCheck)),
     // gh pr list exposes a rollup, not its connection pageInfo. Never promise all checks were loaded.
-    checksComplete: false
+    checksRead: Array.isArray(pull.statusCheckRollup), checksComplete: false
     }
   }))
 }
@@ -139,7 +141,9 @@ export async function readPullsByUrl(services, cwd, branch, repo, urls, signal) 
       const result = await runGh(services, executable, cwd, ['pr', 'view', url, '--json', FIELDS + ',state'], timeout)
       if (result.problem === 'signed-out') return result
       if (result.problem) { missing.push(url); continue }
-      fresh.push(...shapePulls(`[${result.json}]`, branch, repo))
+      const [row] = shapePulls(`[${result.json}]`, branch, repo)
+      if (!row || row.url.toLowerCase() !== url.toLowerCase() || parsePullUrl(row.url)?.number !== row.number) missing.push(url)
+      else fresh.push(row)
     }
     return { fresh, missing }
   })
@@ -154,9 +158,41 @@ export async function readPullsByUrl(services, cwd, branch, repo, urls, signal) 
  */
 export async function readPulls(services, root, branch, signal, repo) {
   return withGh(services, signal, 20_000, async (executable, timeout) => {
-    const result = await runGh(services, executable, root, ['pr', 'list', '--author', '@me', '--state', 'open', '--limit', String(PR_LIMIT), '--json', FIELDS], timeout)
-    return result.problem ? result : { pulls: shapePulls(result.json, branch, repo) }
+    const result = await runGh(services, executable, root, ['pr', 'list', '--repo', repo, '--author', '@me', '--state', 'open', '--limit', String(PR_LIMIT), '--json', FIELDS], timeout)
+    if (result.problem) return result
+    const pulls = shapePulls(result.json, branch, repo)
+    return pulls.every(p => p.repo === repo && parsePullUrl(p.url)?.number === p.number) ? { pulls } : { problem: 'failed', clear: true }
   })
+}
+
+// gh pr view does not expose rollup pagination. Re-read the exact PR and latest commit in one
+// query at both confirmation boundaries. Large, incomplete or ambiguous runs stay on the platform.
+const MERGE_QUERY = `query FigMergeReadiness($owner:String!, $name:String!, $number:Int!) {
+  repository(owner:$owner,name:$name) { pullRequest(number:$number) {
+    url state isDraft headRefName baseRefName headRefOid mergeable mergeStateStatus reviewDecision
+    commits(last:1) { nodes { commit { oid statusCheckRollup { state contexts(first:100) {
+      totalCount pageInfo { hasNextPage } nodes { __typename ... on CheckRun { status conclusion } ... on StatusContext { state } }
+    } } } } }
+  } }
+}`
+export function verifiedMerge(value, pull) {
+  const pr = value?.data?.repository?.pullRequest, commit = pr?.commits?.nodes?.[0]?.commit
+  const rollup = commit?.statusCheckRollup, contexts = rollup?.contexts
+  if (value?.errors?.length || !isSha(pull.head) || pr?.url !== pull.url || pr.headRefOid !== pull.head || commit?.oid !== pull.head ||
+      pr.headRefName !== pull.branch || pr.baseRefName !== pull.base || pr.state !== 'OPEN' || pr.isDraft !== false || pr.mergeStateStatus !== 'CLEAN' ||
+      ![null, 'APPROVED'].includes(pr.reviewDecision) || rollup?.state !== 'SUCCESS' || contexts?.pageInfo?.hasNextPage !== false ||
+      !Array.isArray(contexts.nodes) || contexts.nodes.length > 100 || contexts.totalCount !== contexts.nodes.length ||
+      !contexts.nodes.every(c => ['CheckRun', 'StatusContext'].includes(c?.__typename))) return false
+  return mergeReady({ open: true, mergeable: pr.mergeable, reviewDecision: pr.reviewDecision ?? '', checksComplete: true, checks: contexts.nodes.map(normalizeCheck) }).ok
+}
+export async function verifyMerge(services, cwd, pull, signal) {
+  const id = parsePullUrl(pull.url)
+  if (!id || pull.source === 'extension') return false
+  try {
+    const result = await withGh(services, signal, 20000, async (exe, timeout) => runGh(services, exe, cwd,
+      ['api', 'graphql', '--hostname', 'github.com', '-f', 'query=' + MERGE_QUERY, '-f', 'owner=' + id.owner, '-f', 'name=' + id.repo, '-F', 'number=' + id.number], timeout))
+    return !result.problem && verifiedMerge(JSON.parse(result.json), pull)
+  } catch { return false }
 }
 
 /**

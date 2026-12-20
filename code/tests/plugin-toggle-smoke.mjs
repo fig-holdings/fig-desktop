@@ -10,7 +10,8 @@ const evidence = process.argv.find(arg => arg.startsWith('--evidence='))?.slice(
   ?? fileURLToPath(new URL('../../work/verification/plugin-toggle/', import.meta.url))
 await mkdir(evidence, { recursive: true })
 // The bundle each switch selects is read from the profile, not assumed.
-// AgentTeam (智能体团队) left the experimental list in DSH 0.2.2-rc.2; 自动授权审查 is experimental in rc.1 and rc.5.
+// AgentTeam (智能体团队) left the experimental list in DSH 0.2.2-rc.2; 自动授权审查 is still experimental in 0.3.0-rc.2
+// (rechecked in code review 16).
 const plugins = [{ title: '自定义插件索引', bundle: '' }, { title: '自动授权审查', bundle: '' }]
 const { profile, dshHome, env } = await isolatedProfile('plugin-toggle')
 const bundles = async () => JSON.parse(await readFile(join(dshHome, 'profiles/web/package.json'), 'utf8')).dsh.profile.bundles

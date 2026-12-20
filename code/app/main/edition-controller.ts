@@ -3,19 +3,30 @@ import { existsSync } from 'node:fs'
 import { readFile, rename } from 'node:fs/promises'
 import { join } from 'node:path'
 import { readJsonFile, writeRecord } from '../../harness/shared/atomic-json.ts'
+
 import { errorText } from '../../harness/shared/log'
 import { teamShell } from '../../harness/shared/profile-contract.ts'
 import { validId } from '../../harness/shared/team-models.ts'
 import type { EditionState } from '../shared/protocol'
 import { coworkLogin, type CoworkConnection } from './cowork-login'
-import { CoworkApiError, CoworkAuthorizationExpired, deviceGone, shownForbidden, type CoworkIdentity, type CoworkSession, type TeamRequestProof } from './cowork-session'
+import { ConfirmPreviewRefused, CoworkApiError, CoworkAuthorizationExpired, deviceGone, shownForbidden, type ConfirmPreview, type CoworkIdentity, type CoworkSession, type SignedConfirmation, type TeamRequestProof } from './cowork-session'
 import { tr, uiLanguage } from './language'
 import { descriptorPath, type ProfileDescriptor } from './profile'
 import type { CoworkPluginStatus } from './cowork-plugin-status'
 
+/** Where this Mac keeps its 开发版插件 switch: `{ test: true }` when on (written by switchDevPlugins, read at start). */
+export const pluginChannelPreference = (userData: string) => join(userData, 'cowork', 'plugin-channel.json')
+/** The saved 开发版插件 switch; undefined when never set. */
+export const savedPluginChannel = async (userData: string): Promise<boolean | undefined> => {
+  const test = (await readJsonFile(pluginChannelPreference(userData)))?.test
+  return typeof test === 'boolean' ? test : undefined
+}
+
 /** What the edition switch needs from the app: the DSH service, the window and the user. */
 export interface EditionHost {
   userData: string
+  /** The DSH home of a team Profile (team-profiles.ts). */
+  profileHome(profile: string): string
   personalHome(): string
   /** The Edition of the running DSH Profile. */
   profileEdition(): EditionState['edition'] | undefined
@@ -52,33 +63,68 @@ export function confirmationTarget(target: unknown): string | undefined | false 
   return clean ? (clean.length > 160 ? clean.slice(0, 159) + '…' : clean) : undefined
 }
 
+/**
+ * The dialog for a request main will sign (audit F-4): Cowork's own title and lines for that very method, path and body
+ * (confirmPreview), and the plugin's target only as a note under them. The plugin cannot change the title or the lines.
+ */
+export function previewDialog(preview: Pick<ConfirmPreview, 'title' | 'lines'>, target: string | undefined): { message: string, detail: string } {
+  const lines = preview.lines.map(item => item.label + tr('：', ': ') + item.value)
+  // A note that only repeats what Cowork already shows (a repository or task name) is left out (Cowork, 12-17 check).
+  const repeated = target !== undefined && [preview.title, ...preview.lines.map(item => item.value)].some(text => text.includes(target))
+  return { message: preview.title, detail: [...lines, ...target && !repeated ? [tr('插件附注：', 'Plugin note: ') + target] : []].join('\n') }
+}
+
+/**
+ * Why a preview cannot back the dialog, or undefined when it can: Cowork must have read the action main maps the path to
+ * and the very body digest main signs (`-` without a body). Anything else is refused, never shown with the plugin's text.
+ */
+export function previewMismatch(preview: ConfirmPreview, action: string, signed: Pick<SignedConfirmation, 'bodySha256'>): string | undefined {
+  if (preview.action !== action) return 'action'
+  if (preview.bodySha256 !== (signed.bodySha256 ?? '-')) return 'bodySha256'
+  return undefined
+}
+
 /** How long a periodic check waits before it believes an unexplained 401: Cowork briefly answers 401 while it restarts. */
 export const expiryRecheck = 15_000
 
 /** The dialog question for a Cowork action the person must confirm; undefined for any other action. */
 export function confirmationMessage(action: unknown): string | undefined {
-  return action === 'deliver' ? tr('提交协作交付？', 'Submit the Cowork delivery?') :
-    action === 'abandon' ? tr('放弃这项协作任务？', 'Abandon this Cowork task?') :
-    action === 'approve' ? tr('批准这项协作请求？', 'Approve this Cowork request?') :
-    action === 'review' ? tr('提交协作评审？', 'Submit the Cowork review?') :
-    action === 'publish' ? tr('发布这项协作任务？', 'Publish this Cowork task?') :
-    action === 'retier' ? tr('修改这项协作任务的档位？', 'Change the tier of this Cowork task?') :
-    action === 'split_activate' ? tr('让这个拆分方案生效？', 'Put this split plan into effect?') :
-    action === 'claim' ? tr('认领这项协作任务？', 'Claim this Cowork task?') :
-    action === 'merge' ? tr('合入这项改动？', 'Merge this change?') :
+  // Fig NOTICE 2026-12-16 (Cowork contract §10.1): Cowork's wording; 「Cowork 任务」 replaces the old task names. A signed
+  // request shows Cowork preview's own title instead (previewDialog), so this question serves a plain /confirm and tells
+  // which actions are known (code review 16, M3: the per-route questions for signed requests were never shown).
+  return action === 'deliver' ? tr('提交 Cowork 任务的交付？', 'Submit the Cowork task delivery?') :
+    action === 'abandon' ? tr('放弃这项任务？', 'Abandon this task?') :
+    action === 'approve' ? tr('批准这项 Cowork 请求？', 'Approve this Cowork request?') :
+    action === 'review' ? tr('确认交付，或退回？', 'Confirm the delivery, or return it?') :
+    action === 'publish' ? tr('发布 Cowork 任务，或确认拆分方案？', 'Publish the Cowork task, or confirm the split plan?') :
+    action === 'retier' ? tr('确认档位？', 'Confirm tier?') :
+    action === 'claim' ? tr('认领这项任务？', 'Claim this task?') :
     action === 'repo_bind' ? tr('修改这个项目的仓库绑定？', "Change this project's repository binding?") :
     action === 'decide' ? tr('提交这项裁定？', 'Submit this ruling?') :
     // Cowork NOTICE 2026-12-03: writes to 我的 API, and revoking the device credential.
     action === 'model_api' ? tr('修改你的个人模型 API？', 'Change your personal model API?') :
     action === 'credential_revoke' ? tr('吊销你的设备凭据？', 'Revoke your device credential?') :
     // Cowork code review 1 (IMP-141 D1, D6): Cowork's wording, person-confirm.ts, word for word.
-    action === 'recall' ? tr('收回这项协作任务的认领？', 'Recall the claim on this Cowork task?') :
-    action === 'remind' ? tr('提醒这项协作任务的认领人？', 'Remind the claimant of this Cowork task?') :
-    action === 'reassign_reviewer' ? tr('改派这项协作任务的审核人？', 'Reassign the reviewer of this Cowork task?') :
-    action === 'assign' ? tr('指派这项协作任务？', 'Assign this Cowork task?') :
-    action === 'extend_due' ? tr('延期这项协作任务？', 'Extend the due date of this Cowork task?') :
-    action === 'cancel' ? tr('取消这项协作任务？', 'Cancel this Cowork task?') :
-    action === 'mobile_approval' ? tr('修改这台设备的手机审批开关？', 'Change mobile approval on this device?') : undefined
+    action === 'recall' ? tr('收回这项 Cowork 任务的认领？', 'Recall the claim on this Cowork task?') :
+    action === 'remind' ? tr('提醒这项 Cowork 任务的认领人？', 'Remind the claimant of this Cowork task?') :
+    action === 'assign' ? tr('指派这项 Cowork 任务？', 'Assign this Cowork task?') :
+    action === 'extend_due' ? tr('延期这项 Cowork 任务？', 'Extend the due date of this Cowork task?') :
+    action === 'cancel' ? tr('取消这项 Cowork 任务？', 'Cancel this Cowork task?') :
+    action === 'mobile_approval' ? tr('修改这台设备的手机审批开关？', 'Change mobile approval on this device?') :
+    action === 'score_mark' ? tr('把这个 issue 计分，或取消计分？', 'Mark this issue for points, or stop scoring it?') :
+    action === 'change_claimant' ? tr('更改认领人？', 'Change the claimant?') :
+    action === 'verify_resolve' ? tr('处理待核实？', 'Resolve verification?') :
+    action === 'reissue' ? tr('冲正后重发积分？', 'Reissue points after reversal?') : undefined
+}
+
+/** What an action does beyond Cowork, shown first under the question (Fig NOTICE 2026-12-16); undefined for most. */
+export function confirmationEffect(action: unknown): string | undefined {
+  return action === 'score_mark' ? tr('私有仓会给 issue 加 cowork 标签，公开仓不写标签。',
+    'Private repositories get a cowork label on the issue; public ones get no label.') :
+    action === 'change_claimant' ? tr('会在代码平台上改指派。', 'This changes the assignee on the code platform.') :
+    action === 'claim' ? tr('计分 issue：会在代码平台上把你指派到这个 issue。', 'A scored issue: this assigns you to it on the code platform.') :
+    action === 'abandon' ? tr('计分 issue：会在代码平台上取消对你的指派。', 'A scored issue: this removes you as its assignee on the code platform.') :
+    undefined
 }
 
 /** How long a browser sign-in may take, second factor included. */
@@ -148,20 +194,62 @@ export class EditionController {
   }
 
   async reportPlugins(profile: string, snapshot?: CoworkPluginStatus) {
-    if (this.active(profile)) await this.session?.reportPlugins(profile, snapshot)
+    if (!this.active(profile) || !this.session) return
+    // In events.log: a snapshot Cowork refused is dropped, one that failed waits in the queue for the next check.
+    const result = await this.session.reportPlugins(profile, snapshot).catch(error => {
+      this.host.log(`plugin status not sent: ${errorText(error)}${error instanceof CoworkApiError ? ` (${error.code})` : ''}`)
+      throw error
+    })
+    for (const refusal of result.refused) this.host.log(`plugin status refused: ${refusal}`)
   }
 
-  async confirmTeamAction(profile: string, action: unknown, target: unknown, signal?: AbortSignal) {
-    const detail = confirmationTarget(target)
-    if (!this.active(profile) || this.confirming || signal?.aborted || detail === false) return false
-    const message = confirmationMessage(action)
+  /**
+   * Asks the person in main's own dialog. A request to be signed (`signed`) is first sent to Cowork's confirm preview and
+   * shown in Cowork's words; a preview that fails or does not match throws ConfirmPreviewRefused (or the sign-in's own
+   * error) and nothing is asked or signed (audit F-4). Without `signed` (a plain /confirm) the question is Fig's own.
+   */
+  async confirmTeamAction(profile: string, action: unknown, target: unknown, signal?: AbortSignal, signed?: SignedConfirmation) {
+    const note = confirmationTarget(target)
+    if (!this.active(profile) || this.confirming || signal?.aborted || note === false) return false
+    // The person sees Fig's own effect line first for an action that also changes the code platform (Cowork 12-16).
+    const effect = confirmationEffect(action)
+    const withEffect = (shown: string | undefined) => effect && shown ? effect + '\n' + shown : effect ?? shown
+    let message = confirmationMessage(action), detail = withEffect(note)
     if (!message) return false
     this.confirming = true
     try {
+      if (signed) {
+        const preview = await this.previewFor(profile, action as string, signed)
+        if (signal?.aborted || !this.active(profile)) return false
+        ;({ message, detail } = previewDialog(preview, note))
+        detail = withEffect(detail || undefined)
+      }
       const result = await this.host.ask({ type: 'question', message, ...detail ? { detail } : {},
         buttons: [tr('取消', 'Cancel'), tr('确认', 'Confirm')], cancelId: 0, defaultId: 0, signal })
       return result === 1 && !signal?.aborted && this.active(profile)
     } finally { this.confirming = false }
+  }
+
+  /** Cowork's preview for a request about to be signed, checked against what main signs; refusals go to events.log. */
+  private async previewFor(profile: string, action: string, signed: SignedConfirmation): Promise<ConfirmPreview> {
+    if (!this.session) throw new CoworkAuthorizationExpired()
+    let preview: ConfirmPreview
+    try { preview = await this.session.confirmPreview(profile, signed) } catch (error) {
+      // Cowork's own refusal (400, 404, 422) or an answer of another shape: refused, never the plugin's text. An expired
+      // sign-in, the network or a 5xx/429 goes on as it is (the bridge answers 401 or 503).
+      const status = error instanceof CoworkApiError ? error.status : undefined
+      const refused = status !== undefined && status >= 400 && status < 500 && status !== 429 ? `${status} ${(error as CoworkApiError).code}` :
+        (error as Error)?.message === 'COWORK_CONFIRM_PREVIEW' ? 'malformed answer' : undefined
+      this.host.log(`confirm preview failed for ${action}: ${refused ?? (error instanceof CoworkApiError ? `${status ?? ''} ${error.code}` : errorText(error))}`)
+      if (refused) throw new ConfirmPreviewRefused(refused)
+      throw error
+    }
+    const mismatch = previewMismatch(preview, action, signed)
+    if (mismatch) {
+      this.host.log(`confirm preview refused for ${action}: ${mismatch} differs`)
+      throw new ConfirmPreviewRefused(mismatch)
+    }
+    return preview
   }
 
   state(): EditionState {
@@ -170,12 +258,19 @@ export class EditionController {
       available: Boolean(this.session), ...this.session ? { signedIn: existsSync(join(this.host.userData, 'cowork', 'session.json')) } : {},
       screen: this.screen, ...this.screen && this.reason ? { reason: this.reason } : {},
       ...this.screen && this.actionUrl ? { webAction: true } : {},
-      name: this.identity?.name, organization: this.identity?.organization?.name,
-      adminConsoleUrl: this.identity?.organization?.adminConsoleUrl, allowPersonal: this.identity?.models.allowPersonal
+      name: this.identity?.name,
+      // No `?v=` here: Fig has no picture digest; the route answers no-cache with an ETag, so a new picture still shows.
+      ...this.identity?.member ? { avatarUrl: `/fig-cowork/team/v1/members/${encodeURIComponent(this.identity.member)}/avatar` } : {},
+      organization: this.identity?.organization?.name,
+      adminConsoleUrl: this.identity?.organization?.adminConsoleUrl, allowPersonal: this.identity?.models.allowPersonal,
+      ...this.session && this.config?.testChannelOffered ? { devPlugins: this.session.pluginTestChannel ? 'on' as const : 'off' as const } : {}
     }
   }
 
   private get preference() { return join(this.host.userData, 'cowork', 'edition.json') }
+
+  /** This Mac's 开发版插件 switch (Cowork's Lab test channel, NOTICE 2026-12-13); index.ts reads it at start. */
+  private get pluginChannelPath() { return pluginChannelPreference(this.host.userData) }
 
   /** Starts the saved edition; false when it is personal and the caller starts DSH. */
   async start(): Promise<boolean> {
@@ -227,7 +322,7 @@ export class EditionController {
         return
       }
       if (!validId(profile) || profile === '.' || profile === '..') throw new Error('COWORK_PROFILE')
-      const home = join(this.host.userData, 'cowork', 'profiles', profile)
+      const home = this.host.profileHome(profile)
       const path = descriptorPath(home)
       const stored = await readFile(path, 'utf8').then(JSON.parse).catch(async (error: NodeJS.ErrnoException) => {
         if (error.code === 'ENOENT') return undefined
@@ -270,8 +365,9 @@ export class EditionController {
       this.loginAbort.abort()
       return this.task.then(() => this.action('personal'))
     }
-    if (typeof action !== 'string' || !['team', 'personal', 'check', 'signOut', 'removeDevice'].includes(action)) return Promise.resolve()
+    if (typeof action !== 'string' || !['team', 'personal', 'check', 'signOut', 'removeDevice', 'devPluginsOn', 'devPluginsOff'].includes(action)) return Promise.resolve()
     return this.run(async () => {
+      if (action === 'devPluginsOn' || action === 'devPluginsOff') return this.switchDevPlugins(action === 'devPluginsOn')
       if (action === 'team' && (!this.session || (this.activeProfile && !this.screen))) return
       if (action === 'check' && (!this.selected || !this.screen)) return
       if ((action === 'personal' || action === 'signOut' || action === 'removeDevice') && !this.selected) return
@@ -293,7 +389,7 @@ export class EditionController {
         this.identity = undefined
         this.activeProfile = undefined
         await writeRecord(this.preference, { edition: 'personal' })
-        if (removing) await this.host.trash(join(this.host.userData, 'cowork', 'profiles', removing)).catch(() => {
+        if (removing) await this.host.trash(this.host.profileHome(removing)).catch(() => {
           this.host.errorBox(tr('设备已注销', 'Device revoked'), tr('无法将协作版数据移到废纸篓。数据仍保留在本机。', 'The team data could not be moved to the Trash and remains on this Mac.'))
         })
         this.screen = undefined
@@ -305,9 +401,33 @@ export class EditionController {
     })
   }
 
+  /**
+   * The 开发版插件 switch: Fig trusts Cowork's test signing keys (Lab plugins for test accounts) only while it is on, and
+   * only where the connection file offers the test channel. Saved for this Mac; a running team Profile restarts with it.
+   */
+  private async switchDevPlugins(on: boolean) {
+    const session = this.session
+    if (!session || !this.config?.testChannelOffered || session.pluginTestChannel === on) return
+    const running = Boolean(this.selected && this.activeProfile && !this.screen)
+    if (on) {
+      const answer = await this.host.ask({ type: 'warning', message: tr('开启开发版插件？', 'Turn on development plugins?'),
+        detail: tr('Fig 将信任 Cowork 的测试签名，加载 Cowork 发给测试账号的开发版插件。只在 Lab 测试时开启。', 'Fig will trust Cowork\'s test signing keys and load the development plugins Cowork gives test accounts. Turn this on only for Lab testing.')
+          + (running ? '\n' + tr('协作版会重新启动，正在运行的会话会停止。', 'The team edition restarts; running sessions stop.') : ''),
+        buttons: [tr('取消', 'Cancel'), tr('开启', 'Turn On')], cancelId: 0, defaultId: 0 })
+      if (answer !== 1) return
+    } else if (running && !await this.host.confirmChange()) return
+    await writeRecord(this.pluginChannelPath, { test: on })
+    session.setPluginTestChannel(on)
+    this.host.log(`development plugins ${on ? 'on' : 'off'}`)
+    this.host.changed()
+    if (!running) return
+    await this.host.stop()
+    if (!this.host.quitting()) await this.useSession(false)
+  }
+
   /** Writes the organization's business plugin switches into the running Profile's descriptor, for its next start. */
   private async keepPlugins(profile: string, plugins: CoworkIdentity['plugins']) {
-    const path = descriptorPath(join(this.host.userData, 'cowork', 'profiles', profile))
+    const path = descriptorPath(this.host.profileHome(profile))
     const stored = await readFile(path, 'utf8').then(JSON.parse)
     if (stored && typeof stored === 'object') await writeRecord(path, { ...stored, teamPlugins: plugins })
   }

@@ -59,10 +59,15 @@ test('a version manager shim for npm (asdf, volta) resolves to npm-cli.js of the
 })
 
 test('DSH Node version requirements and the installed-entry CLI invocation', () => {
-  assert.equal(supportsDsh('v22.18.0'), false)
-  assert.equal(supportsDsh('v22.19.0'), true)
-  assert.equal(supportsDsh('v23.1.0'), false)
-  assert.equal(supportsDsh('v24.18.0'), true)
+  // DSH 0.3: ^24.22.3 || >=26.13.1
+  assert.equal(supportsDsh('v22.19.0'), false)
+  assert.equal(supportsDsh('v24.22.2'), false)
+  assert.equal(supportsDsh('v24.22.3'), true)
+  assert.equal(supportsDsh('v24.23.0'), true)
+  assert.equal(supportsDsh('v25.9.0'), false)
+  assert.equal(supportsDsh('v26.13.0'), false)
+  assert.equal(supportsDsh('v26.13.1'), true)
+  assert.equal(supportsDsh('v27.0.0'), true)
   assert.equal(launchDsh, verifiedDsh.at(-1))
   const entry = '/cache/dsh/0.2.2-rc.5-abc/node_modules/@deepseek-ai/dsh/lib/bin.js'
   assert.deepEqual(dshArguments(entry), [entry, 'web', '--no-open', '--host', '127.0.0.1', '--port', '0'])
@@ -111,6 +116,44 @@ test('accepts only the loopback startup announcement and redacts credentials', (
   assert.ok(!output.includes('do-not-log') && !output.includes('private-key') && !output.includes('private-refresh'))
   assert.ok(!sanitizeLog(JSON.stringify({ access_token: 'quoted-secret', DEEPSEEK_API_KEY: 'private-key' })).includes('quoted-secret'))
   assert.ok(!sanitizeLog(JSON.stringify({ DEEPSEEK_API_KEY: 'private-key' })).includes('private-key'))
+  // Audit F-12: authorization fields with their scheme, a bare Bearer value and cookies (fictional values only).
+  for (const [line, secret] of [
+    ['Authorization: Bearer fictional-access-token-value', 'fictional-access-token-value'],
+    ['proxy-authorization: Basic ZmljdGlvbmFsOnZhbHVl', 'ZmljdGlvbmFsOnZhbHVl'],
+    ['authorization=Token fictional-token-value', 'fictional-token-value'],
+    ['Authorization: Digest username="fictional", response="fictional-digest-response"', 'fictional-digest-response'],
+    ['{"authorization":"Bearer fictional-access-token-value"}', 'fictional-access-token-value'],
+    [JSON.stringify({ authorization: 'Digest username="fictional", response="fictional-digest-response"' }), 'fictional-digest-response'],
+    ['retrying with Bearer fictional-access-token-value after 401', 'fictional-access-token-value'],
+    ['Cookie: session=fictional-cookie-value; theme=dark', 'fictional-cookie-value'],
+    ['set-cookie: sid=fictional-cookie-value; Path=/', 'fictional-cookie-value'],
+    ['auth refreshed token=fake-secret-token-value-1234567890', 'fake-secret-token-value-1234567890']
+  ]) {
+    const output = sanitizeLog(line)
+    assert.ok(!output.includes(secret), output)
+    assert.match(output, /已隐藏/, line)
+  }
+  assert.equal(sanitizeLog('Bearer of good news'), 'Bearer of good news', 'a short word after Bearer is not a token')
+})
+
+test('without a supported Node.js of its own, a trial build falls back to the Fig-managed one', async t => {
+  const folder = await tempDir(t, 'node-fallback-', scratch)
+  const home = process.env.HOME
+  process.env.HOME = folder
+  t.after(() => { process.env.HOME = home })
+  const missing = async () => { throw new Error('未找到可用的 Node.js / npm') }
+  const fetched: string[] = []
+  const options = { homeDirectory: join(folder, 'dsh'), workingDirectory: folder, environment: { PATH: '' }, findNode: missing }
+  const signal = new AbortController().signal
+  const fallback = new DshService({ ...options,
+    nodeFallback: { country: 'US', fetchArchive: async url => { fetched.push(String(url)); return new Response(null, { status: 404 }) } } })
+  // Review 16 M5: a failed fallback keeps the install hint and adds the network one.
+  await assert.rejects((fallback as any).launchEnvironment(signal), (error: Error) =>
+    /未找到可用的 Node\.js/.test(error.message) && /托管的 Node\.js 也没能准备好|Fig-managed Node\.js could not be prepared/.test(error.message))
+  assert.ok(fetched.length > 0 && fetched.every(url => url.includes('/v24.22.3/')))
+  assert.ok(fallback.state.logs.some(line => line.includes('using the Fig-managed Node.js')))
+  const none = new DshService(options)
+  await assert.rejects((none as any).launchEnvironment(signal), /未找到可用的 Node\.js/)
 })
 
 test('concurrent starts share one owned service and the token never enters UI state', async t => {

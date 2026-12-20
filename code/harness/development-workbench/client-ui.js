@@ -4,7 +4,7 @@ import { colors, dialogShell, floatingMenu, muted } from './client-theme.js'
 // Small parts the 研发工作台's card, dialogs and PR 详情 share: menus that close on a press outside or Escape, the
 // dialog frame, whether a Session runs, and the row pieces (icon, counts, fold toggles).
 
-/** "2m 18s" for a running job's elapsed time. @param {number} ms */
+/** "2m 18s" for an elapsed time (a CI check's run). @param {number} ms */
 export function elapsed(ms) {
   const seconds = Math.max(0, Math.floor(ms / 1000))
   if (seconds < 60) return seconds + 's'
@@ -14,7 +14,6 @@ export function elapsed(ms) {
 }
 
 /** "~/Documents/Workspace/projects" → "~/Documen…projects" when long. @param {string} value */
-export const middle = (value, max = 24) => value.length <= max ? value : value.slice(0, Math.ceil(max / 2) - 1) + '…' + value.slice(-Math.floor(max / 2))
 
 /** @param {any} wb - the workbench's shared parts (client-workbench.js) */
 export function uiKit(wb) {
@@ -72,12 +71,13 @@ export function uiKit(wb) {
     () => Boolean(wb.ctx()?.sessions?.list?.getSnapshot().byId[sessionId]?.running))
 
   /** Files, added and deleted lines. `atLeast`: some new files' lines were not counted, so the added total is a lower bound ("+120+"). */
-  const Counts = ({ value, atLeast = false }) => value.files === 0
+  const Counts = ({ value, atLeast = false, compact = false }) => value.files === 0
     ? h('span', { style: muted }, t('ui.noChanges'))
-    : h('span', { style: { display: 'flex', gap: 6, fontSize: 12, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' } },
-      h('span', { style: { color: colors.secondary } }, t(value.files === 1 ? 'ui.files.one' : 'ui.files.other', { files: value.files })),
-      h('span', { style: { color: colors.added }, ...(atLeast ? { 'data-fig-workbench-partial-count': '' } : {}) }, '+' + value.added + (atLeast ? '+' : '')),
-      h('span', { style: { color: colors.deleted } }, '−' + value.deleted))
+    : h('span', { className: 'fig-wb-counts', title: value.files ? t(value.files === 1 ? 'ui.files.one' : 'ui.files.other', { files: value.files }) : undefined,
+      style: { display: 'flex', gap: 6, fontSize: compact ? 13 : 12, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' } },
+      !compact && h('span', { style: { color: colors.secondary } }, t(value.files === 1 ? 'ui.files.one' : 'ui.files.other', { files: value.files })),
+      h('span', { style: { color: colors.added }, ...(atLeast ? { 'data-fig-workbench-partial-count': '' } : {}) }, '+' + value.added.toLocaleString('en-US') + (atLeast ? '+' : '')),
+      h('span', { style: { color: colors.deleted } }, '−' + value.deleted.toLocaleString('en-US')))
 
   /** A chevron that turns when open. @param {boolean} open @param {string} [color] */
   const chevron = (open, color) => h(Icon, { name: 'chevron', size: 12, color, style: { transform: open ? 'rotate(90deg)' : 'none' } })

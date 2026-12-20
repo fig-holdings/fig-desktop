@@ -83,4 +83,10 @@ test('the cloud team workbench hides 联网搜索, 模型 and Agent 预设 in se
   for (const state of [{ edition: 'team' }, { host: 'desktop', edition: 'team' }, { host: 'cloud', edition: 'personal' }, undefined]) {
     assert.equal(hiddenSection('models', state), false, JSON.stringify(state))
   }
+  // The desktop team edition hides 联网搜索 too: there it only says the team edition sets the search (user 2026-12-14).
+  for (const id of ['fig-web-search', 'agent-presets']) {
+    for (const state of [{ edition: 'team' }, { host: 'desktop', edition: 'team' }]) assert.equal(hiddenSection(id, state), true, id + JSON.stringify(state))
+    for (const state of [{ host: 'desktop', edition: 'personal' }, { host: 'cloud', edition: 'personal' }, undefined]) assert.equal(hiddenSection(id, state), false, id + JSON.stringify(state))
+  }
+  assert.equal(hiddenSection('models', { host: 'desktop', edition: 'team' }), false, 'the desktop team edition keeps its models section')
 })

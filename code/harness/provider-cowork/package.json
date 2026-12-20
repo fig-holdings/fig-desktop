@@ -2,7 +2,7 @@
   "name": "@local/dsh-provider-cowork",
   "version": "0.1.0",
   "private": true,
-  "description": "Fig Cowork organization models in the team edition, through main's signing forwarder. Local use only.",
+  "description": "Fig Cowork organization models: in the team edition through main's signing forwarder, in the cloud workbench from its model endpoint.",
   "type": "module",
   "exports": {
     ".": "./index.js",

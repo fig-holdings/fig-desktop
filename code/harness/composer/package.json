@@ -1,8 +1,8 @@
 {
   "name": "@local/dsh-composer",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
-  "description": "Composer helpers: input history with up and down arrows, and a next-step hint the session's model suggests after each turn.",
+  "description": "Composer helper: a next-step hint the session's model suggests after each turn (always on with the plugin).",
   "type": "module",
   "exports": {
     ".": "./index.js",

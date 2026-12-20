@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 
 // End to end: a local stand-in for DeepSeek's Messages API answers the first request with a tool call whose arguments
-// are not valid JSON (MALFORMED_RESPONSE in DSH), the next one with plain text. With Fig's retry policy the turn
-// should retry and end normally; the session log should hold an llm/retry event for that code. Without the retry
-// rows in harness/fig-skin/cordis.patch.yml the same turn ends in an error (checked 2026-12-07). Run after a build.
+// are not valid JSON, the next one with plain text. The turn should retry and end normally; the session log should hold
+// an llm/retry event for that code. DSH 0.2.2-rc.5 called it MALFORMED_RESPONSE and did not retry it, so Fig patched the
+// retry policy (2026-12-07); from DSH 0.3 it is INVALID_TOOL_ARGUMENTS, retried by default, and the patch is gone.
+// Run after a build.
 import http from 'node:http'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -32,25 +33,36 @@ const server = http.createServer((req, res) => {
 })
 await new Promise(r => server.listen(0, '127.0.0.1', r))
 const port = server.address().port
-const state = await isolatedProfile('retry-e2e', { extraEnv: () => ({ DEEPSEEK_API_KEY: 'stand-in', DEEPSEEK_BASE_URL: `http://127.0.0.1:${port}` }) })
-await writeFile(join(state.dshHome, 'cordis.patch.yml'), JSON.stringify([{ id: 'agent-default-model', config: { provider: 'deepseek-official', model: 'deepseek-flash' } }]))
-const app = await launchFig(state.env)
-let result
+let state, app, passed = false
 try {
+  state = await isolatedProfile('retry-e2e', { extraEnv: () => ({ DEEPSEEK_API_KEY: 'stand-in', DEEPSEEK_BASE_URL: `http://127.0.0.1:${port}` }) })
+  await writeFile(join(state.dshHome, 'cordis.patch.yml'), JSON.stringify([{ id: 'agent-default-model', config: { provider: 'deepseek-official', model: 'deepseek-flash' } }]))
+  app = await launchFig(state.env)
   const page = await workbenchPage(app, 90_000)
   const editor = page.locator('[data-lexical-editor="true"]').first()
   await editor.waitFor({ timeout: 60_000 })
   await editor.click(); await page.keyboard.type('你好'); await page.keyboard.press('Enter')
   const events = () => sessionEvents(join(state.profile, 'dsh/sessions'))
-  await until(async () => (await events()).some(e => e.type === 'turn/end'), { timeout: 90_000, interval: 1000 }).catch(() => {})
-  const ev = await events()
-  result = { requests: requests.length,
-    retries: ev.filter(e => e.type === 'llm/retry').map(e => JSON.stringify(e.data).match(/"code":"([A-Z_]+)"/)?.[1]),
-    turnEnd: ev.filter(e => e.type === 'turn/end').map(e => e.data?.reason?.kind),
-    text: ev.filter(e => e.type === 'assistant/message').map(e => (e.data?.message?.content ?? []).filter(c => c.type === 'text').map(c => c.text).join('')).join('|') }
-} finally { await closeFig(app).catch(() => {}); server.close(); await cleanUp(state.profile, true).catch(() => {}) }
-console.log(JSON.stringify(result))
-assert.deepEqual(result.retries, ['MALFORMED_RESPONSE'], 'the malformed tool call is retried')
-assert.deepEqual(result.turnEnd, ['completed'], 'the turn ends normally')
-assert.equal(result.text, 'OK-RETRIED')
+  const summary = async () => {
+    const ev = await events()
+    return { requests: requests.length,
+      retries: ev.filter(e => e.type === 'llm/retry').map(e => JSON.stringify(e.data).match(/"code":"([A-Z_]+)"/)?.[1]),
+      turnEnd: ev.filter(e => e.type === 'turn/end').map(e => e.data?.reason?.kind),
+      text: ev.filter(e => e.type === 'assistant/message').map(e => (e.data?.message?.content ?? []).filter(c => c.type === 'text').map(c => c.text).join('')).join('|') }
+  }
+  await until(async () => (await events()).some(e => e.type === 'turn/end'), { timeout: 90_000, interval: 1000, message: 'The turn did not end within 90 s' })
+    .catch(async error => { console.log(JSON.stringify(await summary())); throw error })
+  const result = await summary()
+  console.log(JSON.stringify(result))
+  assert.deepEqual(result.retries, ['INVALID_TOOL_ARGUMENTS'], 'the malformed tool call is retried')
+  assert.deepEqual(result.turnEnd, ['completed'], 'the turn ends normally')
+  assert.equal(result.text, 'OK-RETRIED')
+  passed = true
+} finally {
+  try { if (app) await closeFig(app).catch(error => { if (passed) throw error }) } finally {
+    server.close()
+    // A failed run keeps its profile (and the session log) and says where.
+    if (state) await cleanUp(state.profile, passed)
+  }
+}
 console.log('PASSED')

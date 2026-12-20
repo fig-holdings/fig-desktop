@@ -2,7 +2,7 @@
 // `__FIG_EDITION__` (app/preload/dsh-locale.ts), with every action.
 
 /** Every action the desktop bridge carries out. */
-export const desktopEditionActions = Object.freeze(['personal', 'team', 'signOut', 'check', 'removeDevice'])
+export const desktopEditionActions = Object.freeze(['personal', 'team', 'signOut', 'check', 'removeDevice', 'devPluginsOn', 'devPluginsOff'])
 
 /**
  * The desktop provider over the Electron bridge, or undefined without one.

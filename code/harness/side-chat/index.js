@@ -104,12 +104,20 @@ export const route = pageRoute({
   failure: () => ({ code: 'SIDECHAT' })
 })
 
-/** `main_session_status`, offered only inside a side chat: the main Session's live state, plan and recent activity. */
+/**
+ * `main_session_status`, offered only inside a side chat: the main Session's live state, plan and recent activity. DSH 0.3
+ * dropped step-time conditions (`register(tool, { when })`): the tool sits in an AgentToolRegistry, and each Agent sees
+ * it once it is a side chat — set when the Agent is created, for the Agents already there, and before each step, since a
+ * side chat is linked after its Agent exists.
+ */
 async function registerSideChatTool(ctx, sideChat) {
   await sideChat.loaded
-  const { defineTool } = await fromDsh('@deepseek-ai/dsh-tools')
-  ctx.effect(() => ctx.tools.register(defineTool({
-    name: 'main_session_status',
+  const [{ defineTool }, { AgentToolRegistry }] = await Promise.all([fromDsh('@deepseek-ai/dsh-tools'), fromDsh('@deepseek-ai/dsh-tools/pipeline')])
+  const registry = new AgentToolRegistry()
+  const toolName = 'main_session_status'
+  const show = agent => { if (agent?.session) registry.set(agent, sideChat.mainOf(agent.session.id) ? [toolName] : []) }
+  ctx.effect(() => registry.register(defineTool({
+    name: toolName,
     description: 'You are in a side chat next to the main session the user is working in. You are read-only. Read the main '
       + 'session\'s live progress: whether it runs or waits for the user, its goal, plan and todo list (with how many are done), the '
       + 'files its latest turns changed, the latest user message, its latest reply in full and earlier replies, and recent tool '
@@ -131,5 +139,9 @@ async function registerSideChatTool(ctx, sideChat) {
       return sideChat.status(main, exec.signal, { messages: args?.messages, toolResults: args?.tool_results === true })
     },
     presentCall: () => ({ card: 'generic', title: 'Main session status', kind: 'read' })
-  }), { when: ({ agent }) => Boolean(sideChat.mainOf(agent?.session?.id)) }))
+  })))
+  ctx.tools.include(registry)
+  ctx.on('agent/created', ({ agent }) => show(agent))
+  ctx.on('agent/pre-step', async ({ agent }, next) => { show(agent); return next() })
+  for (const agent of ctx.get('agents')?.list() ?? []) show(agent)
 }

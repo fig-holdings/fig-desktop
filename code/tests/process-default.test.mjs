@@ -9,9 +9,9 @@ test('native standard process default applies once per host Profile, waits for r
   const rpc = async endpoint => { if (endpoint.endsWith('applied')) { saved = true; return true }; return { applied: saved } }
   const stop = installProcessDefault(ctx, rpc)
   await Promise.resolve(); assert.equal(calls, 0)
-  available = true; changed('settings.general.item')
+  available = true; changed('settings.general.group.display.item')
   assert.equal(mode, 'standard'); assert.equal(calls, 1); assert.equal(saved, true)
-  mode = 'verbose'; changed('settings.general.item'); assert.equal(mode, 'verbose')
+  mode = 'verbose'; changed('settings.general.group.display.item'); assert.equal(mode, 'verbose')
   stop(); assert.equal(disposed, true)
   const nextStop = installProcessDefault(ctx, rpc); await Promise.resolve(); nextStop()
   assert.equal(mode, 'verbose'); assert.equal(calls, 1)

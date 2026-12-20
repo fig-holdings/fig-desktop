@@ -249,3 +249,48 @@ test('an old navigation acknowledgement cannot clear a newer notification target
     await main.navigate(); assert.equal(targets.length, 2)
   } finally { main.stop(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())) }
 })
+
+test('audit F-10: a notification clicked after a stop or a new DSH generation only brings the window forward', async t => {
+  const state = new AttentionState(randomUUID()); state.sample([summary('root')], workspaces, [], new Map())
+  const {server, connection} = await serverFor(state)
+  const home = await tempDir(t, 'fig-attention-epoch-')
+  let current: typeof connection = connection
+  const clicks: (() => void)[] = [], navigated: any[] = []
+  let activated = 0
+  const execute = async (script: string) => {
+    if (!script.includes('Navigate')) return undefined
+    const target = JSON.parse(script.slice(script.indexOf('(') + 1, -1)); navigated.push(target)
+    return {accepted: true, navigationId: target.navigationId}
+  }
+  const main = new DesktopAttention(home, {connection: () => current, foreground: () => false, badge() {}, activate() { activated++ },
+    show: (_event, click) => clicks.push(click), execute})
+  try {
+    await main.start()
+    state.sample([summary('root')], workspaces, [], new Map([['root', passive(['approval'])]]))
+    await main.poll(); assert.equal(clicks.length, 1)
+    // The edition switch stops attention and starts it again for another Profile's DSH (a new generation).
+    main.stop()
+    current = {...connection, generation: randomUUID()}
+    clicks[0](); await new Promise(resolve => setImmediate(resolve))
+    assert.equal(activated, 1, 'the window still comes forward')
+    assert.deepEqual(navigated, [], 'no old Session identity reaches the new page')
+    await main.navigate(); assert.deepEqual(navigated, [])
+    // Same epoch, but DSH was restarted with a new generation before the click.
+    const again = new DesktopAttention(home + '-2', {connection: () => current, foreground: () => false, badge() {}, activate() { activated++ },
+      show: (_event, click) => clicks.push(click), execute})
+    current = connection
+    await again.start()
+    state.sample([summary('root')], workspaces, [], new Map([['root', passive(['question'])]]))
+    await again.poll()
+    const latest = clicks.at(-1)!
+    current = {...connection, generation: randomUUID()}
+    latest(); await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(navigated, [])
+    // A click while the generation is unchanged still opens the Session.
+    current = connection
+    state.sample([summary('root')], workspaces, [], new Map([['root', passive(['approval'])]]))
+    await again.poll(); clicks.at(-1)!(); await new Promise(resolve => setTimeout(resolve, 20))
+    assert.equal((navigated as any[]).at(-1)?.sessionId, 'root')
+    again.stop()
+  } finally { main.stop(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())) }
+})

@@ -3,27 +3,28 @@ import { unsupportedSearch } from '../shared/native-search.js'
 import { fromDsh } from '../shared/dsh-plugin.js'
 import { uiText } from '../shared/ui-text.ts'
 import { searchModelRoute } from './model-route.js'
+import { deepseekConfigured } from './deepseek-auth.js'
 import { teamModels } from '../shared/team-models.ts'
 
-export const inject = ['web']
+export const inject = ['web', 'deepseekAuth']
 const follow = 'fig-follow-model'
 const fixed = 'fig-deepseek-search'
 const legacy = 'fig-brave-search'
 const prefix = '/fig-web-search'
 
-// Use DSH's native search implementation, not the initiating chat route. The account
-// resolver checks the actual destination before it will release a token.
+// Use DSH's native search implementation, not the initiating chat route. ctx.deepseekAuth (DSH 0.3) releases the API
+// key or the account sign-in for one request, only to a destination under that credential's deployment.
 async function fixedBackend(ctx) {
-  const [ds, auth, env] = await Promise.all([fromDsh('@deepseek-ai/dsh-web-search-deepseek'),
-    fromDsh('@deepseek-ai/dsh-llm-deepseek'), fromDsh('@deepseek-ai/dsh-launch-environment')])
+  const [ds, env] = await Promise.all([fromDsh('@deepseek-ai/dsh-web-search-deepseek'), fromDsh('@deepseek-ai/dsh-launch-environment')])
   const baseURL = env.launchEnvironmentOf(ctx).get('DEEPSEEK_SEARCH_BASE_URL')?.value ?? ds.DEEPSEEK_DEFAULT_BASE_URL
-  const ref = 'DEEPSEEK_API_KEY'
+  const request = endpoint => ({ consumer: 'fig-web-search', accepts: ['account', 'api-key'], billing: 'auto',
+    route: ctx.get('agents')?.currentInitiator()?.session.requestContext()?.provider, destination: { url: endpoint },
+    connections: { 'api-key': { baseURL, reference: 'DEEPSEEK_API_KEY' } }, apiKeyHeaders: ['x-api-key', 'authorization'] })
   return {
-    configured: async () => Boolean(await auth.resolveDeepSeekAccountToken(ctx, baseURL + '/messages')) || await auth.deepSeekApiKeyConfigured(ctx, ref),
+    configured: () => deepseekConfigured(ctx, request(baseURL + '/messages')),
     provider: new ds.DeepSeekSearchProvider(() => ({ baseURL, model: ds.DEEPSEEK_DEFAULT_MODEL,
       apiVersion: ds.DEEPSEEK_DEFAULT_API_VERSION, maxTokens: ds.DEEPSEEK_DEFAULT_MAX_TOKENS, maxUses: ds.DEEPSEEK_DEFAULT_MAX_USES,
-      resolveAccountToken: endpoint => auth.resolveDeepSeekAccountToken(ctx, endpoint),
-      rejectAccountToken: token => auth.rejectDeepSeekAccountToken(ctx, token), resolveApiKey: () => auth.resolveDeepSeekApiKey(ctx, ref) }))
+      authorize: (endpoint, signal) => ctx.deepseekAuth.authorize(request(endpoint), signal) }))
   }
 }
 

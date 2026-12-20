@@ -1,7 +1,7 @@
 import { install } from './client-locale.js'
 import { developmentWorkbench } from './client-workbench.js'
 
-// 研发工作台's page half: the Session-header button and the docked card or popover it places.
+// 研发工作台's page half: its rows in DSH's Session panel (环境 section) and the dialogs they open.
 window.__ModuleLoader__.load({
   id: '@local/dsh-development-workbench',
   factory(require) {

@@ -35,20 +35,19 @@ test('preview meta carries counts and names only its own screenshots', () => {
   assert.deepEqual(meta.views[0], { width: 1440, error: null, overflowX: 12, brokenImages: 1, screenshot: '/home/dsh/fig/preview/2026-run-ab12cd/1440-dark.png', shot: '2026-run-ab12cd/1440-dark.png' })
 })
 
-test('the screenshot route serves only preview screenshots to an accepted request', async t => {
+test('the screenshot route serves only preview screenshots to a request DSH admitted', async t => {
   const home = await tempDir(t, 'fig-shot-')
   await mkdir(join(home, 'fig/preview/run-1'), { recursive: true })
   await writeFile(join(home, 'fig/preview/run-1/390-light.png'), 'PNG')
   await writeFile(join(home, 'fig/secret.png'), 'SECRET')
   const route = shotRoute(home)
-  const ask = async (body, { method = 'POST', rejection = 0 } = {}) => {
+  const ask = async (body, { method = 'POST' } = {}) => {
     const req = Object.assign(Readable.from([typeof body === 'string' ? body : JSON.stringify(body)]), { method })
     const res = { status: 0, body: undefined, writeHead(status) { this.status = status }, end(data) { this.body = data } }
-    await route({ requestRejection: () => rejection }, req, res)
+    await route({ kind: 'page' }, req, res)  // the Peer DSH admitted (0.3)
     return res
   }
   assert.equal(String((await ask({ shot: 'run-1/390-light.png' })).body), 'PNG')
-  assert.equal((await ask({ shot: 'run-1/390-light.png' }, { rejection: 403 })).status, 403)
   assert.equal((await ask({ shot: 'run-1/390-light.png' }, { method: 'GET' })).status, 404)
   for (const shot of ['../secret.png', 'run-1/../../secret.png', '/etc/passwd', 'run-1/result.json', 7]) assert.equal((await ask({ shot })).status, 400, String(shot))
   assert.equal((await ask({ shot: 'run-2/390-light.png' })).status, 404)

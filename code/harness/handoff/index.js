@@ -1,6 +1,7 @@
 import { realpath } from 'node:fs/promises'
 import { fromDsh, textBlock } from '../shared/dsh-plugin.js'
 import { containingWorkspace } from '../shared/workspaces.ts'
+import { copyPermissions } from '../shared/session-permissions.js'
 
 // A `handoff_session` tool for every DSH session and model: start ANOTHER DSH session from a handoff
 // summary and let it run on its own. DSH owns session creation on the host/web side and exposes no
@@ -16,7 +17,8 @@ const toolName = 'handoff_session'
 
 /**
  * The handed-off session runs with the caller's permission preset and model, never more. The preset is applied
- * to the sibling natively and approvals go through DSH's normal approval UI.
+ * to the sibling natively and approvals go through DSH's normal approval UI; the caller's effective approval policy
+ * goes with it (a subagent that may never ask the user hands off a sibling that may not either).
  */
 export function parentSettings(ctx, agent) {
   const preset = agent ? ctx.get('permissionPresets')?.current(agent.session) : undefined
@@ -46,8 +48,9 @@ async function siblingWorkspace(registry, parent, directory) {
 /**
  * Web owns ordinary sibling sessions: native lifecycle, live sidebar, cancellation and resume. The sibling is
  * a normal session of the caller's Workspace that starts in the caller's directory with the caller's model,
- * agent preset and permission preset. Approvals keep the native policy of that preset: the Workspace
- * sidebar marks a background session that waits for approval, so nothing is forced to `never`.
+ * agent preset, permission preset and effective approval policy, read back before it starts. An `ask` caller's
+ * sibling asks through the native UI (the Workspace sidebar marks a background session that waits for approval);
+ * a `never` caller's sibling never asks. Settings that do not read back the same archive the sibling and fail.
  */
 export async function managedHandoff(ctx, parent, { prompt, title }, cwd, settings, signal, createMessage = undefined) {
   signal?.throwIfAborted()
@@ -62,7 +65,7 @@ export async function managedHandoff(ctx, parent, { prompt, title }, cwd, settin
     const child = ctx.get('agents').get(sessionId)
     if (!child) throw new Error('The new session could not be resolved.')
     if (settings.model) child.model.select(settings.model)
-    ctx.get('permissionPresets').set(child.session, settings.preset)
+    if (copyPermissions(ctx, parent, child).preset !== settings.preset) throw new Error('The permission mode changed during the handoff; try again.')
     if (directory !== workspace.path) await ctx.get('workingDirectory').set(child, directory, signal)
     if (title?.trim()) ctx.get('sessionTitle').rename(child.session, title)
     const createUserMessage = createMessage ?? (await fromDsh('@deepseek-ai/dsh-llm')).createUserMessage

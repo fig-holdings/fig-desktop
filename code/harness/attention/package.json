@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-attention",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Task activity: sessions that need you, failures and new results across workspaces, with a usage heat map and task alerts.",
   "type": "module",

@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto'
-import { mkdir, readFile, stat, writeFile, realpath } from 'node:fs/promises'
+import { chmod, mkdir, readFile, stat, writeFile, realpath } from 'node:fs/promises'
 import { isAbsolute, join, resolve, relative, sep } from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
-import { previewStepPlan, authorizePreview, mutatesPreview, hasCredentials, localHost, loopbackHost } from '../shared/preview-policy.ts'
+import { previewStepPlan, authorizePreview, freezePlan, mutatesPreview, hasCredentials, localHost, loopbackHost } from '../shared/preview-policy.ts'
 import { dshHome, fromDsh, textBlock } from '../shared/dsh-plugin.js'
 import { registerPageRoute } from '../shared/http.js'
 
@@ -107,12 +107,12 @@ const shotName = /^[\w-]+\/\d+-(?:light|dark)\.png$/
 
 /**
  * The page's read of one screenshot, for the row's thumbnails: POST `{ shot }` under `/fig-preview/shot`, answered
- * with the PNG. It passes DSH's connection check like Fig's other page routes and serves only preview's own files.
+ * with the PNG. DSH admits it like Fig's other page routes, and it serves only preview's own files.
  */
 export function shotRoute(home) {
-  return async (connection, req, res) => {
+  // DSH admits the request first (registerPageRoute, auth: 'required').
+  return async (_peer, req, res) => {
     const end = status => { res.writeHead(status, { 'cache-control': 'no-store' }); res.end() }
-    if (connection.requestRejection(req)) return end(403)
     if (req.method !== 'POST') return end(404)
     let body = ''
     req.setEncoding('utf8')
@@ -131,22 +131,26 @@ export function shotRoute(home) {
  * Opens the page through the shell's page capture (`renderPage`) and returns its diagnostics.
  * @param {{ target?: unknown, widths?: unknown, theme?: unknown, selectors?: unknown, steps?: unknown }} args
  * @param {string} cwd
- * @param {{ renderPage?: (jobPath: string, options: { signal: AbortSignal, logPath: string }) => Promise<void>, home: string, signal?: AbortSignal, authorized?: boolean, expectedTarget?: string }} options
+ * @param {{ renderPage?: (jobPath: string, options: { signal: AbortSignal, logPath: string }) => Promise<void>, home: string, signal?: AbortSignal, authorized?: boolean, expectedTarget?: string, plan?: any }} options
  *   `signal` carries the caller's deadline (the tool's covers authorization too); without one the capture gets its own.
+ *   `plan`: the frozen plan that was approved, or null for none (audit F-13); the steps run are exactly these, not planned again from args.
  */
-export async function preview(args, cwd, { renderPage, home, signal, authorized = false, expectedTarget = undefined }) {
+export async function preview(args, cwd, { renderPage, home, signal, authorized = false, expectedTarget = undefined, plan: approved = undefined }) {
   if (typeof renderPage !== 'function') throw new Error('preview needs a page capture from the desktop shell; none is available here.')
-  const plan = previewStepPlan(args)
+  const plan = approved !== undefined ? approved ?? undefined : previewStepPlan(args)
   if (plan?.mutating && !authorized) throw new Error('Interactive preview requires native permission authorization')
   const target = await previewTarget(args.target, cwd, Boolean(plan))
   if (plan && expectedTarget && target !== expectedTarget) throw new Error('Preview target changed after authorization; actions were not run')
   const theme = args.theme === 'dark' ? 'dark' : 'light'
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
-  const output = join(home, 'fig', 'preview', `${stamp}-${randomBytes(3).toString('hex')}`)
-  await mkdir(output, { recursive: true })
+  const root = join(home, 'fig', 'preview'), output = join(root, `${stamp}-${randomBytes(3).toString('hex')}`)
+  // Readable by this OS user only (audit F-14): the folder, each run's folder and the job (which holds fill text).
+  await mkdir(root, { recursive: true, mode: 0o700 })
+  await chmod(root, 0o700)
+  await mkdir(output, { mode: 0o700 })
   const jobPath = join(output, 'job.json')
   const selectors = (Array.isArray(args.selectors) ? args.selectors : []).filter(item => typeof item === 'string').slice(0, 10)
-  await writeFile(jobPath, JSON.stringify({url: target, widths: plan?.widths ?? previewWidths(args.widths), theme, selectors, output, ...(plan ? {steps: plan.steps, allowedRoot: await realpath(cwd), allowMutation: authorized} : {})}))
+  await writeFile(jobPath, JSON.stringify({url: target, widths: plan?.widths ?? previewWidths(args.widths), theme, selectors, output, ...(plan ? {steps: plan.steps, allowedRoot: await realpath(cwd), allowMutation: authorized} : {})}), { mode: 0o600, flag: 'wx' })
   await renderPage(jobPath, { signal: signal ?? AbortSignal.timeout(captureTimeout), logPath: join(output, 'capture.log') })
   const result = JSON.parse(await readFile(join(output, 'result.json'), 'utf8').catch(() => {
     throw new Error('The page capture wrote no result; see ' + join(output, 'capture.log'))
@@ -202,12 +206,14 @@ async function registerPreview(ctx, scope, renderPage) {
     isConcurrencySafe: args => !mutatesPreview(args),
     async execute(args, exec) {
       const cwd = await ctx.workingDirectory.ensure(exec.agent, exec.signal)
-      const plan = previewStepPlan(args)
+      // Planned once and frozen: the approval card shows this plan and the capture runs this plan (audit F-13).
+      const planned = previewStepPlan(args)
+      const plan = planned && freezePlan(planned)
       const signal = AbortSignal.any([exec.signal, AbortSignal.timeout(captureTimeout)])
       // preview() resolves the target again and refuses one that changed after authorization.
       const target = await previewTarget(args.target, cwd, Boolean(plan))
       const authorized = plan ? await authorizePreview({permissionPresets: ctx.get('permissionPresets'), approval: ctx.get('approval')}, exec, plan, target, signal) : false
-      return preview(args, cwd, {renderPage, home, signal, authorized, expectedTarget: target})
+      return preview(args, cwd, {renderPage, home, signal, authorized, expectedTarget: target, plan: plan ?? null})
     },
     presentCall: args => ({ card: 'generic', title: 'Preview ' + String(args.target ?? ''), kind: mutatesPreview(args) ? 'write' : 'read' })
   })))

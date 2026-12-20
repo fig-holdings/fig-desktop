@@ -17,6 +17,12 @@ export const capturedLocally = (url: URL): boolean => ['file:', 'data:', 'blob:'
 /** An interactive capture's target: a file, or http(s) on an exact loopback host without credentials. */
 export const interactiveTarget = (url: URL): boolean =>
   url.protocol === 'file:' || (['http:', 'https:'].includes(url.protocol) && loopbackHost(url) && !hasCredentials(url))
+/**
+ * A static capture's main-frame document (audit F-5): the same places the preview tool's target may be, a file or http(s)
+ * on a local host without credentials. A redirect or navigation of the main frame anywhere else is stopped.
+ */
+export const staticMainFrame = (url: URL): boolean =>
+  url.protocol === 'file:' || (['http:', 'https:'].includes(url.protocol) && localHost(url) && !hasCredentials(url))
 const secret = (text: string) => /\b(?:sk-[\w-]{16,}|xai-[\w-]{16,}|Bearer\s+\S{12,})/i.test(text)
 /** Validate the complete call before target loading, approval or any action. */
 export function previewStepPlan(args: any): {steps: PreviewStep[]; widths: number[]; mutating: boolean} | undefined {
@@ -37,6 +43,40 @@ export function previewStepPlan(args: any): {steps: PreviewStep[]; widths: numbe
   })
   return {steps, widths: args.widths?.length ? args.widths : [1440], mutating: steps.some(mutatingStep)}
 }
+/** The longest fill text an approval card shows; a longer one is refused rather than hidden (audit F-13). */
+export const approvalFillLimit = 200
+/** The longest approval reason; a plan that needs more is refused rather than shortened. */
+export const approvalReasonLimit = 2000
+
+/** Deep-frozen copy of a plan, so what was approved is what runs (audit F-13). */
+export function freezePlan(plan: NonNullable<ReturnType<typeof previewStepPlan>>): Readonly<NonNullable<ReturnType<typeof previewStepPlan>>> {
+  const copy = structuredClone(plan)
+  for (const step of copy.steps) Object.freeze(step)
+  Object.freeze(copy.steps); Object.freeze(copy.widths)
+  return Object.freeze(copy)
+}
+
+/**
+ * The approval card's text (audit F-13): the target and every step with what it does, fill's text (JSON-escaped, so
+ * quotes, newlines and invisible characters show) and press's key. Throws when a fill is longer than the card shows or
+ * the whole text is over the limit: an action the person cannot read on the card is not asked about or run.
+ */
+export function previewApprovalReason(plan: NonNullable<ReturnType<typeof previewStepPlan>>, target: string): string {
+  const escaped = (text: string) => JSON.stringify(text).replace(/[\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g,
+    char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'))
+  const steps = plan.steps.map(step => {
+    const selector = escaped(step.selector)
+    if (step.action === 'fill') {
+      if (step.text!.length > approvalFillLimit) throw new Error(`A fill text longer than ${approvalFillLimit} characters cannot be shown for approval; preview actions were not run`)
+      return `fill(${selector}, text ${escaped(step.text!)})`
+    }
+    if (step.action === 'press') return `press(${selector}, key ${step.key})`
+    return `${step.action}(${selector})`
+  })
+  const reason = `Local preview actions at ${target}: ${steps.join(', ')}`
+  if (reason.length > approvalReasonLimit) throw new Error('The preview actions are too long to show for approval; preview actions were not run')
+  return reason
+}
 /** Known effective presets only; a matching name with different knobs is not equivalent. */
 function stamp(ctx: any, session: any) {
   try { const name = ctx.permissionPresets.current(session); const spec = ctx.permissionPresets.resolve(name); return {name, sandbox: spec.sandbox, approval: spec.approval} } catch { return {name: 'unknown', sandbox: 'unknown', approval: 'unknown'} }
@@ -50,8 +90,8 @@ export async function authorizePreview(ctx: any, exec: any, plan: NonNullable<Re
   if (original.approval === 'never') throw new Error('This preset disables approval for operations requiring it; preview actions were not run')
   // The native approval service enforces never/unavailable/cancelled; presentation kind is not permission.
   if (typeof ctx.approval?.request !== 'function') throw new Error('Native approval is unavailable; preview permits observation only')
-  const decision = await ctx.approval.request({agent: exec.agent, toolName: 'preview', ...(exec.callId ? {callId: exec.callId} : {}), signal,
-    reason: `Local preview actions at ${target}: ${plan.steps.map(step => step.action + '(' + step.selector + ')').join(', ')}`})
+  const reason = previewApprovalReason(plan, target)
+  const decision = await ctx.approval.request({agent: exec.agent, toolName: 'preview', ...(exec.callId ? {callId: exec.callId} : {}), signal, reason})
   signal.throwIfAborted()
   if (decision !== 'allowed-once') throw new Error('Preview actions were not approved; nothing was loaded or run')
   if (JSON.stringify(stamp(ctx, exec.agent.session)) !== JSON.stringify(original)) throw new Error('Permission changed while awaiting preview approval; actions were not run')

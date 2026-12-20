@@ -1,10 +1,11 @@
-import { parsePullUrl, safeBranch, MERGE_METHODS } from './actions.js'
+import { displayBranch, parsePullUrl } from './actions.js'
 import { failedCheck, normalizeCheck } from './ci.js'
 import { checkId, cleanPullPolicy, cleanSessionPolicy, extensionCall, repoId, targetRepo, unavailable } from './extension.js'
 import { isSha } from './actions.js'
 import { readMergeMethods, readPulls, readPullsByUrl, shapePulls } from './pulls.js'
 import { readPullDiff, readReviewRequests, readReviews, submitReview } from './review.js'
 import { parsePatch } from './patch.js'
+import { managedProject } from './gitlab.js'
 
 const patchLimit = 4 * 1024 * 1024
 const text = (value, max = 200) => typeof value === 'string' ? value.slice(0, max) : ''
@@ -20,7 +21,7 @@ function projectPull(value, repo, branch, checkoutRepo) {
   const url = value?.url
   const id = parsePullUrl(url)
   if (!id || targetRepo(url) !== repo || value.number !== id.number || !isSha(value.headRefOid) ||
-    !safeBranch(value.headRefName) || !safeBranch(value.baseRefName) || !['OPEN', 'MERGED', 'CLOSED'].includes(value.state)) return undefined
+    !displayBranch(value.headRefName) || !displayBranch(value.baseRefName) || !['OPEN', 'MERGED', 'CLOSED'].includes(value.state)) return undefined
   const sourceRepo = repoId(value.headRepository)
   const rawChecks = Array.isArray(value.statusCheckRollup) ? value.statusCheckRollup.slice(0, 100) : []
   const checks = rawChecks.map(check => ({
@@ -30,32 +31,52 @@ function projectPull(value, repo, branch, checkoutRepo) {
   }))
   const [row] = shapePulls(JSON.stringify([{ number: id.number, title: text(value.title, 500), url, headRefName: value.headRefName, baseRefName: value.baseRefName,
     headRefOid: value.headRefOid, isDraft: value.isDraft === true, mergeable: text(value.mergeable), reviewDecision: text(value.reviewDecision),
-    state: value.state, statusCheckRollup: checks }]), null)
+    state: value.state, statusCheckRollup: checks, additions: value.additions, deletions: value.deletions }]), null)
   const identifiedChecks = checks.map((check, index) => {
     const id = rawChecks[index]?.id
     return { ...normalizeCheck(check), id: checkId(id) ? id : undefined }
   }).sort((a, b) => Number(failedCheck(b)) - Number(failedCheck(a)))
   return { ...row, headRepository: sourceRepo, current: Boolean(branch && checkoutRepo && sourceRepo === checkoutRepo && branch === row.branch),
-    checks: identifiedChecks, checksComplete: value.checksComplete === true && Array.isArray(value.statusCheckRollup) &&
+    checks: identifiedChecks, checksRead: Array.isArray(value.statusCheckRollup), checksConfigured: value.checksConfigured === false && !checks.length ? false : undefined,
+    checksComplete: value.checksComplete === true && Array.isArray(value.statusCheckRollup) &&
       value.statusCheckRollup.length === rawChecks.length, source: 'extension' }
 }
 
 /** Calls take a structured object and the scoped signal as their last argument. Routing is checked on every call. */
-export function githubFor(snapshot, sessionId, services) {
+export function githubFor(snapshot, sessionId, services, { memo = false } = {}) {
   const extension = snapshot.extension
   const provider = extension?.provider
+  let project
   const invoke = (method, target, limits) => extensionCall(snapshot, provider, method, [{ sessionId, ...target }], limits)
-  const source = async repo => {
-    if (snapshot.mode === 'local') return 'local'
-    if (!repo || !provider || snapshot.signal.aborted) return undefined
+  // `memo`: a read-only refresh asks `owns` once a repository. Write paths keep a fresh binding: they re-ask at send time.
+  const owned = new Map()
+  const ask = async repo => {
     const result = await invoke('owns', { repo }, { maxBytes: 64 })
     if (result === 'managed') return 'extension'
     if (result === 'unmanaged' && snapshot.mode === 'mixed') return 'local'
   }
+  const source = async repo => {
+    if (project) return undefined // MR support is read-only; never route it through GitHub's write paths.
+    if (snapshot.mode === 'local') return 'local'
+    if (!repo || !provider || snapshot.signal.aborted) return undefined
+    if (!memo) return ask(repo)
+    if (!owned.has(repo)) {
+      const pending = ask(repo)
+      owned.set(repo, pending)
+      pending.then(kind => { if (!kind) owned.delete(repo) }, () => owned.delete(repo))
+    }
+    return owned.get(repo)
+  }
   const findRepo = async remote => {
+    project = undefined
     const direct = remote?.web ? repoId(remote.path) : undefined
     if (direct || snapshot.mode === 'local' || !remote || !remote.host || !remote.path) return direct
-    const mapped = await invoke('repoFromRemote', { remote: { host: remote.host, path: remote.path } }, { maxBytes: 512 })
+    const mapped = await invoke('repoFromRemote', { remote: { host: remote.host, path: remote.path } }, { maxBytes: 2048 })
+    if (mapped?.platform === 'gitlab') {
+      project = managedProject(mapped, invoke, snapshot.signal, memo)
+      return project?.key
+    }
+    if (mapped?.platform !== undefined && mapped.platform !== 'github') return undefined
     return repoId(mapped?.repo)
   }
   async function pullPolicy(pull) {
@@ -63,12 +84,12 @@ export function githubFor(snapshot, sessionId, services) {
     const policy = cleanPullPolicy(await extensionCall(snapshot, extension, 'pullPolicy', [{ sessionId, repo: pull.repo, url: pull.url, head: pull.head }], { maxBytes: 16_384 }))
     return policy && { ...policy, allowed: policy.allowed.filter(action => {
       const tool = action === 'autofix' ? 'fix' : action
-      return !['fix', 'merge', 'agent-review'].includes(tool) || Boolean(extension.tools?.[tool])
+      return !['fix', 'agent-review'].includes(tool) || Boolean(extension.tools?.[tool])
     }) }
   }
   async function sessionPolicy(repo, branch, head) {
     const kind = await source(repo)
-    if (kind === 'local') return { source: 'local', linkedPulls: [], deliver: undefined, branchFor: undefined, allowPush: true, allowCreatePull: true }
+    if (kind === 'local') return { source: 'local', linkedPulls: /** @type {string[]} */ ([]), deliver: undefined, branchFor: undefined, targetBranch: undefined, allowPush: true, allowCreatePull: true }
     if (kind !== 'extension') return undefined
     const result = cleanSessionPolicy(await extensionCall(snapshot, extension, 'sessionPolicy', [{ sessionId, repo, branch, head }], { maxBytes: 16_384 }))
     return result && { ...result, source: 'extension', allowCreatePull: result.allowCreatePull && !result.deliver && Boolean(extension.tools?.['create-pull']) }
@@ -80,8 +101,10 @@ export function githubFor(snapshot, sessionId, services) {
     return { ...pull, policy, githubActionsAvailable: Boolean(policy) }
   }
   return {
-    source, findRepo, sessionPolicy, pullPolicy,
+    source, findRepo, sessionPolicy, pullPolicy, get project() { return project },
     async list(cwd, branch, repo, signal) {
+      if (project) return project.list(branch)
+      if (!repo && snapshot.mode === 'local') return { problem: 'not-github', clear: true }
       const kind = await source(repo)
       if (kind === 'local') return readPulls(services, cwd, branch, signal, repo)
       if (kind !== 'extension') return unavailable()
@@ -91,24 +114,24 @@ export function githubFor(snapshot, sessionId, services) {
       return pulls.every(Boolean) && !snapshot.signal.aborted ? { pulls } : unavailable()
     },
     async byUrl(cwd, branch, checkoutRepo, urls, signal) {
+      if (project || urls.some(url => !targetRepo(url))) return unavailable()
       if (snapshot.mode === 'local') return readPullsByUrl(services, cwd, branch, checkoutRepo, urls, signal)
-      const fresh = [], missing = []
-      for (const url of urls) {
+      const rows = await Promise.all(urls.map(async url => {
         const repo = targetRepo(url)
         const kind = await source(repo)
         if (kind === 'local') {
           const result = await readPullsByUrl(services, cwd, branch, checkoutRepo ?? '\0', [url], signal)
-          const row = result.fresh?.find(pull => samePull(pull.url, url) && pull.repo === repo)
-          if (row) fresh.push(row); else missing.push(url)
-        } else if (kind === 'extension') {
-          const value = await invoke('viewPull', { repo, url })
-          const row = samePull(value?.url, url) && await decorate(value, repo, branch, checkoutRepo)
-          if (row) fresh.push(row); else missing.push(url)
-        } else missing.push(url)
-      }
+          return result.fresh?.find(pull => samePull(pull.url, url) && pull.repo === repo)
+        }
+        if (kind !== 'extension') return undefined
+        const value = await invoke('viewPull', { repo, url })
+        return samePull(value?.url, url) ? await decorate(value, repo, branch, checkoutRepo) : undefined
+      }))
+      const fresh = rows.filter(Boolean), missing = urls.filter((_, index) => !rows[index])
       return snapshot.signal.aborted ? unavailable() : { fresh, missing, clear: missing.length > 0 }
     },
     async reviews(cwd, url, signal) {
+      if (!targetRepo(url)) return unavailable()
       const repo = targetRepo(url), kind = await source(repo)
       if (kind === 'local') return readReviews(services, cwd, url, signal)
       if (kind !== 'extension') return unavailable()
@@ -128,14 +151,12 @@ export function githubFor(snapshot, sessionId, services) {
         .map(pull => ({ number: pull.number, title: text(pull.title, 500), url: pull.url, repo, author: text(pull.author), draft: pull.draft === true, updatedAt: text(pull.updatedAt), source: 'extension' }))
       return { requests }
     },
+    /** Local only: an extension's repositories are merged on their platform, never from the workbench. */
     async mergeMethods(cwd, repo, signal) {
-      const kind = await source(repo)
-      if (kind === 'local') return readMergeMethods(services, cwd, repo, signal)
-      if (kind !== 'extension') return unavailable()
-      const value = await invoke('mergeMethods', { repo }, { maxBytes: 1024 })
-      return repoId(value?.repo) === repo && Array.isArray(value.methods) ? { methods: MERGE_METHODS.filter(method => value.methods.includes(method)) } : unavailable()
+      return await source(repo) === 'local' ? readMergeMethods(services, cwd, repo, signal) : unavailable()
     },
     async diff(cwd, url, signal) {
+      if (!targetRepo(url)) return unavailable()
       const repo = targetRepo(url), kind = await source(repo)
       if (kind === 'local') return readPullDiff(services, cwd, url, signal)
       if (kind !== 'extension') return unavailable()
@@ -147,6 +168,7 @@ export function githubFor(snapshot, sessionId, services) {
         allowReview: policy?.allowed.includes('submit-review') === true }
     },
     async submit(cwd, review, signal) {
+      if (!targetRepo(review.url)) return unavailable()
       const repo = targetRepo(review.url), kind = await source(repo)
       if (kind === 'local') return submitReview(services, cwd, review, signal)
       if (kind !== 'extension') return unavailable()

@@ -6,6 +6,7 @@ import { chmod, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/
 import { existsSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { fetchInstruction, fixInstruction, reviewByAgentInstruction } from '../harness/development-workbench/actions.js'
 import { reviewArgs, shapeReviews, validComments } from '../harness/development-workbench/review.js'
 import { parseWorktrees, preparePool, readRegistry, removable, updateRegistry, worktreeName } from '../harness/development-workbench/worktree.js'
@@ -92,7 +93,7 @@ test('host: review threads to the Agent, worktrees with new Sessions, fetch, rem
   git('add', '.'); git('commit', '-q', '-m', 'base'); git('update-ref', 'refs/remotes/origin/main', 'HEAD'); git('update-ref', 'refs/remotes/origin/other', 'HEAD')
   git('config', 'filter.probe.smudge', `sh -c 'touch ${marker}; cat'`)
   git('checkout', '-q', '-b', 'feat'); await writeFile(join(repo, 'b.txt'), 'b\n'); git('add', 'b.txt'); git('commit', '-q', '-m', 'feature')
-  const head = 'c'.repeat(40)
+  const head = git('rev-parse', 'HEAD'), otherHead = git('rev-parse', 'origin/other')
   const REQ = APP(21)
 
   // The fake gh answers from a state file and logs every call.
@@ -118,7 +119,7 @@ process.stderr.write('Could not resolve to a PullRequest'); process.exit(1)
     mergeable: 'MERGEABLE', statusCheckRollup: [check('SUCCESS')], state: 'OPEN', ...extra })
   const ghState = {
     list: [view(7, 'feat', { reviewDecision: 'CHANGES_REQUESTED' })],
-    views: { [APP(7)]: view(7, 'feat', { reviewDecision: 'CHANGES_REQUESTED' }), [APP(8)]: view(8, 'other', { statusCheckRollup: [check('FAILURE')] }), [APP(9)]: view(9, 'missing'),
+    views: { [APP(7)]: view(7, 'feat', { reviewDecision: 'CHANGES_REQUESTED' }), [APP(8)]: view(8, 'other', { headRefOid: otherHead, statusCheckRollup: [check('FAILURE')] }), [APP(9)]: view(9, 'missing'),
       [REQ]: { number: 21, title: 'Lib change', url: REQ, headRefName: 'x', baseRefName: 'main', baseRefOid: base, headRefOid: head, statusCheckRollup: [], state: 'OPEN', author: { login: 'zed' } } },
     graphql: { 'fig-fixture/app#7': { data: { repository: { pullRequest: { latestReviews: { nodes: [{ state: 'CHANGES_REQUESTED', author: { login: 'bob' } }] }, reviewRequests: { nodes: [] },
       reviewThreads: { totalCount: 2, nodes: [{ id: 'T1', isResolved: false, path: 'b.txt', line: 1, comments: { totalCount: 1, nodes: [{ author: { login: 'bob' }, body: 'From GitHub, not the page', url: 'u1' }] } },
@@ -131,16 +132,24 @@ process.stderr.write('Could not resolve to a PullRequest'); process.exit(1)
   await writeFile(statePath, JSON.stringify(ghState))
 
   // Fake DSH services around real processes.
-  const prompts = [], directories = new Map([['s1', repo]]), workspace = { id: 'w1', sessionIds: ['s1'] }, workspaces = { list: () => [workspace], archivedSessionIds: [] }
+  const prompts = [], directories = new Map([['s1', repo]]), workspace = { id: 'w1', sessionIds: ['s1'] }, archived = []
+  const workspaces = { list: () => [workspace], archivedSessionIds: [], archiveSession: async (id, options) => { archived.push([id, options]) } }
+  // The source Session never asks the user (its effective approval policy is `never`); new Sessions start at `ask`.
+  const policies = new Map([['s1', 'never']]), creations = []
+  let approvalTakes = true
+  const approval = { config: { policy: 'ask' }, overrideOf: session => policies.get(session.id),
+    setPolicy: (agent, policy) => { if (approvalTakes) policies.set(agent.session.id, policy) } }
   let next = 2
   const bash = (seq, id, command, output) => [{ seq, type: 'tool/call', data: { callId: id, name: 'bash', arguments: JSON.stringify({ command }) } },
     { seq: seq + 1, type: 'tool/result', data: { message: { source: { callId: id }, content: [{ type: 'text', text: output }] } } }]
   const history = [...bash(1, 'a', `gh pr view ${APP(8)}`, APP(8)), ...bash(3, 'b', `gh pr view ${APP(9)} --json url`, `{"url":"${APP(9)}"}`)]
-  const agentOf = id => ({ session: { id }, model: { current: () => 'model-x', select() {} } })
+  const agentOf = id => ({ session: { id }, ctx: { preset: 'preset-of-' + id }, model: { current: () => 'model-x', select() {} } })
   const services = {
     sessionController: {
       resolveAgent: async id => ({ agent: directories.has(id) ? agentOf(id) : undefined }),
-      create: async ({ workspaceId }) => { assert.equal(workspaceId, 'w1'); const id = 's' + next++; workspace.sessionIds.push(id); directories.set(id, ''); return { sessionId: id } },
+      list: async () => ({ items: [...directories.keys()].map(sessionId => ({ sessionId, cwd: repo })) }),
+      projections: async ({ sessionId }) => ({ kind: 'sequenced', values: { workingDirectory: directories.get(sessionId) } }),
+      create: async request => { assert.equal(request.workspaceId, 'w1'); creations.push(request); const id = 's' + next++; workspace.sessionIds.push(id); directories.set(id, ''); return { sessionId: id } },
       prompt: async request => { prompts.push(request) },
       state: async () => ({ running: false }),
       async *follow() { yield { type: 'snapshot', header: { cwd: repo }, cursor: 10 } },
@@ -160,12 +169,14 @@ process.stderr.write('Could not resolve to a PullRequest'); process.exit(1)
     sandbox: { confine: () => { throw new Error('unconfined in this test') } },
     sandboxPolicy: { resolve: () => ({ mode: 'danger-full-access' }) },
     workspaceRegistry: workspaces,
-    permissionPresets: { current: () => 'workspace-write', set(session, preset) { prompts.push({ preset, sessionId: session.id }) } }
+    permissionPresets: { current: () => 'workspace-write', set(session, preset) { policies.set(session.id, 'ask'); prompts.push({ preset, sessionId: session.id }) } },
+    approval,
+    agentPresets: { composedPreset: agentCtx => agentCtx?.preset }
   }
   let handler
   const disposers = []
   const ctx = { get: name => services[name], effect: fn => { const dispose = fn(); if (typeof dispose === 'function') disposers.push(dispose) }, provide() {}, logger: { warn() {} },
-    inject: (names, callback) => callback({ connection: { requestRejection: () => undefined }, webServer: { register: route => { handler = route.handler; return () => {} } }, effect: fn => fn() }) }
+    inject: (names, callback) => callback({ webServer: { register: route => { handler = route.handler; return () => {} } }, effect: fn => fn() }) }
   const { apply } = await import('../harness/development-workbench/index.js')
   apply(ctx)
   const server = createServer((req, res) => handler(req, res))
@@ -183,6 +194,20 @@ process.stderr.write('Could not resolve to a PullRequest'); process.exit(1)
     await rm(tmp, { recursive: true, force: true })
   })
 
+  const confirmed = { head, branch: 'feat', target: (await call('status', {})).repository.actionTarget }
+  const before = prompts.length
+  for (const drift of ['branch', 'remote', 'pushurl', 'multiple']) {
+    const different = 'https://github.com/fig-fixture/elsewhere.git'
+    if (drift === 'branch') git('switch', '-qc', 'same-commit')
+    if (drift === 'remote') git('remote', 'set-url', 'origin', different)
+    if (drift === 'multiple') git('remote', 'set-url', '--add', '--push', 'origin', git('remote', 'get-url', 'origin'))
+    if (drift === 'pushurl' || drift === 'multiple') git('remote', 'set-url', '--add', '--push', 'origin', different)
+    for (const action of ['push', 'create-pull']) assert.ok((await call(action, { ...confirmed, base: 'main' })).refused, drift)
+    if (drift === 'branch') git('switch', '-q', 'feat')
+    if (drift === 'remote') git('remote', 'set-url', 'origin', 'https://github.com/fig-fixture/app.git')
+    if (drift === 'pushurl' || drift === 'multiple') git('config', '--unset-all', 'remote.origin.pushurl')
+  }
+  assert.equal(prompts.length, before)
   // R1/R3: the Session's pull requests (its branch's, and two from its own gh pr output) with reviews; review requests.
   const pulls = await call('pulls', { force: true })
   assert.deepEqual(pulls.session.map(pull => [pull.number, pull.current]).sort(), [[7, true], [8, false], [9, false]])
@@ -193,14 +218,21 @@ process.stderr.write('Could not resolve to a PullRequest'); process.exit(1)
   assert.deepEqual(searched.slice(0, 4), ['search', 'prs', '--repo', 'fig-fixture/app'])
 
   // R2: one thread to the Agent, its text read again from GitHub.
-  assert.deepEqual(await call('fix', { url: APP(7), kind: 'review', threads: ['T1'] }), { sent: true })
+  await writeFile(statePath, JSON.stringify({ ...ghState, views: {} }))
+  assert.equal((await call('pulls', { checks: [APP(7)] })).clear, true)
+  await writeFile(statePath, JSON.stringify({ ...ghState, views: { ...ghState.views, [APP(7)]: view(7, 'feat', { headRefOid: otherHead, reviewDecision: 'CHANGES_REQUESTED' }) } }))
+  assert.ok((await call('fix', { url: APP(7), head: otherHead, kind: 'review' })).refused)
+  await writeFile(statePath, JSON.stringify(ghState))
+  assert.deepEqual(await call('fix', { url: APP(7), head, kind: 'review', threads: ['T1'] }), { sent: true })
   const threadPrompt = prompts.at(-1).content[0].text
   assert.match(threadPrompt, /b\.txt:1 — @bob u1\n {3}> From GitHub, not the page/)
   assert.doesNotMatch(threadPrompt, /Second/)
-  assert.deepEqual(await call('fix', { url: APP(7), kind: 'review', threads: ['T404'] }), { refused: 'changed' })
+  assert.deepEqual(await call('fix', { url: APP(7), head, kind: 'review', threads: ['T404'] }), { refused: 'changed' })
 
   // W2: a new branch from the base in the pool, a new Session in it, its first message; the repository's filter not run.
-  const created = await call('create-worktree', { branch: 'fig/wt1', from: 'base', message: 'hello' })
+  const { token } = (await call('worktrees', {})).source
+  assert.deepEqual(await call('create-worktree', { branch: 'fig/wt1', from: 'base', token: 'stale' }), { refused: 'changed' })
+  const created = await call('create-worktree', { branch: 'fig/wt1', from: 'base', message: 'hello', token })
   const wt1 = join(repo, '.agents', 'worktrees', 'fig-wt1')
   assert.equal(created.sessionId, 's2')
   assert.equal(directories.get('s2'), wt1)
@@ -210,19 +242,25 @@ process.stderr.write('Could not resolve to a PullRequest'); process.exit(1)
   assert.equal(git('status', '--porcelain'), '', 'the pool is ignored; the source checkout is untouched')
   assert.equal(existsSync(marker), false, 'checkout filters are switched off')
   assert.deepEqual(prompts.filter(entry => entry.sessionId === 's2').map(entry => entry.content?.[0]?.text ?? entry.preset), ['workspace-write', 'hello'])
+  assert.deepEqual(creations.at(-1), { workspaceId: 'w1', agentPreset: 'preset-of-s1' }, 'the new Session has the source\'s agent preset')
+  assert.equal(policies.get('s2'), 'never', 'F-44: the new Session keeps the source\'s effective approval policy')
   assert.deepEqual(await call('create-worktree', { branch: 'fig/wt1', from: 'head' }), { refused: 'exists' })
   assert.deepEqual(await call('create-worktree', { branch: '-x', from: 'head' }), { refused: 'branch-name' })
 
   // W3: the Session's pull request on another branch, tracked locally as origin/other, with its fix as the first message.
-  const other = await call('pull-worktree', { url: APP(8), fix: true })
+  git('branch', 'other', head)
+  assert.equal((await call('pull-worktree', { url: APP(8), head: otherHead, branch: 'other', fix: true })).refused, 'changed')
+  git('branch', '-d', 'other')
+  assert.equal((await call('pull-worktree', { url: APP(8), head, branch: 'other' })).refused, 'changed')
+  const other = await call('pull-worktree', { url: APP(8), head: otherHead, branch: 'other', fix: true })
   const wtOther = join(repo, '.agents', 'worktrees', 'other')
   assert.equal(other.sessionId, 's3')
   assert.equal(execFileSync('git', ['rev-parse', '--abbrev-ref', '@{upstream}'], { cwd: wtOther }).toString().trim(), 'origin/other')
   assert.match(prompts.find(entry => entry.sessionId === 's3' && entry.content)?.content[0].text, new RegExp(`PR：${APP(8)}[\\s\\S]*仓库：${wtOther.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`))
-  assert.deepEqual(await call('pull-worktree', { url: APP(8) }), { refused: 'checked-out', path: wtOther })
+  assert.deepEqual(await call('pull-worktree', { url: APP(8), head: otherHead, branch: 'other' }), { refused: 'checked-out', path: wtOther })
   assert.deepEqual(await call('pull-worktree', { url: APP(7) }), { refused: 'on-branch' })
-  assert.deepEqual(await call('pull-worktree', { url: APP(9) }), { refused: 'not-fetched' })
-  assert.deepEqual(await call('fetch-branch', { url: APP(9) }), { sent: true })
+  assert.deepEqual(await call('pull-worktree', { url: APP(9), head, branch: 'missing' }), { refused: 'not-fetched' })
+  assert.deepEqual(await call('fetch-branch', { url: APP(9), head, branch: 'missing' }), { sent: true })
   assert.match(prompts.at(-1).content[0].text, /git fetch origin missing/)
   assert.deepEqual(await call('pull-worktree', { url: APP(404) }), { refused: 'unknown-pull' })
 
@@ -237,7 +275,32 @@ process.stderr.write('Could not resolve to a PullRequest'); process.exit(1)
   list = (await call('worktrees', {})).worktrees
   assert.deepEqual([list[1].removable, list[1].merged], [{ ok: true }, true])
   assert.deepEqual(await call('remove-worktree', { path: wtOther }), { refused: 'worktree-open' })
-  assert.deepEqual(await call('remove-worktree', { path: wt1, deleteBranch: true }), { removed: true, branchDeleted: true })
+  const removal = { path: wt1, deleteBranch: true, token: list[1].token }
+  for (const flag of ['assume-unchanged', 'skip-worktree']) {
+    git('-C', wt1, 'update-index', '--' + flag, '.gitattributes')
+    const target = join(wt1, '.gitattributes'), before = await readFile(target)
+    await writeFile(target, 'local only\n')
+    assert.equal((await call('remove-worktree', removal)).refused, 'worktree-hidden')
+    assert.equal(await readFile(target, 'utf8'), 'local only\n')
+    await writeFile(target, before); git('-C', wt1, 'update-index', '--no-' + flag, '.gitattributes')
+  }
+  git('worktree', 'lock', wt1)
+  assert.deepEqual(await call('remove-worktree', removal), { refused: 'worktree-locked' })
+  git('worktree', 'unlock', wt1)
+  const scratch = join(wt1, '.local-cache')
+  assert.equal(realpathSync(wt1), join(realpathSync(repo), '.agents', 'worktrees', 'fig-wt1'))
+  await writeFile(join(repo, '.git', 'info', 'exclude'), '.local-cache\n')
+  await writeFile(scratch, 'local only')
+  assert.deepEqual(await call('remove-worktree', removal), { refused: 'worktree-ignored' })
+  assert.equal(await readFile(scratch, 'utf8'), 'local only')
+  await rm(scratch)
+  directories.set('third', wt1)
+  assert.deepEqual(await call('remove-worktree', removal), { refused: 'worktree-open' })
+  directories.set('third', undefined)
+  assert.deepEqual(await call('remove-worktree', removal), { refused: 'worktree-unknown' })
+  directories.delete('third')
+  assert.deepEqual(await call('remove-worktree', { ...removal, token: 'stale' }), { refused: 'changed' })
+  assert.deepEqual(await call('remove-worktree', removal), { removed: true, branchDeleted: true })
   assert.equal(existsSync(wt1), false)
   assert.equal(git('branch', '--list', 'fig/wt1'), '')
   const registry = JSON.parse(await readFile(join(process.env.DSH_HOME, 'fig', 'development-workbench', 'worktrees.json'), 'utf8'))
@@ -257,10 +320,19 @@ process.stderr.write('Could not resolve to a PullRequest'); process.exit(1)
     '-f', 'comments[][path]=lib.js', '-F', 'comments[][line]=2', '-f', 'comments[][side]=RIGHT', '-f', 'comments[][body]=Why add this?']])
   assert.deepEqual(await call('submit-review', { url: 'https://github.com/x/y/pull/1', head, event: 'COMMENT', body: 'x', comments: [] }), { refused: 'unknown-pull' })
   assert.ok((await stat(wtOther)).isDirectory(), 'a worktree with an open Session stays')
+
+  // F-44: a new Session that does not take the source's approval policy is archived and gets no first message.
+  approvalTakes = false
+  const refused = await call('create-worktree', { branch: 'fig/wt2', from: 'head', message: 'do the task', token })
+  assert.deepEqual(refused, { refused: 'permissions', path: join(repo, '.agents', 'worktrees', 'fig-wt2') })
+  assert.deepEqual(archived, [['s4', { stopActivity: true }]])
+  assert.deepEqual(prompts.filter(entry => entry.sessionId === 's4' && entry.content), [])
 })
 
 test('fix instructions hold only plain branch names; others stay out of the commands', () => {
-  const pull = { url: APP(9), branch: 'a`id`|sh', base: 'refs/heads/main;$(touch${IFS}x)' }
+  // An unusual head branch is refused outright: no placeholder text is spliced into refs or refspecs.
+  assert.throws(() => fixInstruction({ pull: { url: APP(9), branch: 'a`id`|sh', base: 'main' }, kind: 'conflict', root: '/r', chinese: false }), /unsafe branch/)
+  const pull = { url: APP(9), branch: 'feat/x', base: 'refs/heads/main;$(touch${IFS}x)' }
   for (const chinese of [true, false]) {
     const text = fixInstruction({ pull, kind: 'conflict', root: '/r', chinese })
     assert.doesNotMatch(text, /\$\(touch|`id`/)
@@ -275,4 +347,90 @@ test('worktree registry updates from two Sessions at once keep both entries', as
   const entry = path => ({ path, branch: 'b', root: '/r', sessionId: 's', createdAt: 1 })
   await Promise.all(['/a', '/b', '/c'].map(path => updateRegistry(file, list => [...list, entry(path)])))
   assert.deepEqual((await readRegistry(file)).map(each => each.path).sort(), ['/a', '/b', '/c'])
+  await writeFile(file, '{damaged')
+  await assert.rejects(updateRegistry(file, () => []))
+  assert.equal(await readFile(file, 'utf8'), '{damaged')
+})
+
+// ——— A managed (extension) pull request: the native confirmation names the review decision the extension receives. ———
+
+/** git through real processes, as DSH's subprocess service would run it. */
+const realSubprocess = { resolveExecutable: async name => name,
+  spawn({ argv, cwd, env: extra }) {
+    const merged = { ...process.env }
+    for (const [key, value] of Object.entries(extra)) { if (value === undefined) delete merged[key]; else merged[key] = value }
+    const child = spawn(argv[0], argv.slice(1), { cwd, env: merged }), out = [], err = []
+    child.stdout.on('data', chunk => out.push(chunk)); child.stderr.on('data', chunk => err.push(chunk))
+    const done = new Promise(resolve => child.on('close', (exitCode, signal) => resolve({ exitCode, signal })))
+    const read = parts => ({ readFrom: () => ({ text: Buffer.concat(parts).toString('utf8'), lossy: false }) })
+    return { done, collected: { stdout: read(out), stderr: read(err) }, terminate: () => child.kill(), waitForExit: () => done }
+  } }
+
+test('F-17: a managed review is confirmed as 「决定 · PR 地址 · N 条行评论」, and a declined dialog submits nothing', async t => {
+  const tmp = realpathSync(await mkdtemp(join(tmpdir(), 'fig-workbench-managed-review-')))
+  t.after(() => rm(tmp, { recursive: true, force: true }))
+  const repo = join(tmp, 'app')
+  const repoGit = await initRepo(repo, { remote: true })
+  await writeFile(join(repo, 'a.txt'), 'a\n'); repoGit('add', '.'); repoGit('commit', '-q', '-m', 'base')
+  const module = join(tmp, 'provider.mjs')
+  await writeFile(module, 'export const provider = true\n')
+  const head = 'e'.repeat(40), REQ = APP(21)
+  const submitted = [], confirmations = []
+  let answer = false
+  const extension = { version: 1,
+    provider: {
+      owns: () => 'managed',
+      listPulls: ({ repo: name }) => ({ repo: name, pulls: [] }),
+      reviewRequests: ({ repo: name }) => ({ repo: name, requests: [{ number: 21, title: 'Managed change', url: REQ, author: 'zed' }] }),
+      viewPull: ({ url }) => ({ number: 21, title: 'Managed change', url, headRefName: 'x', baseRefName: 'main', headRefOid: head, state: 'OPEN',
+        headRepository: 'fig-fixture/app', statusCheckRollup: [], checksComplete: true }),
+      submitReview: review => { submitted.push(review); return { submitted: true, pullUrl: review.url, head: review.head, url: REQ + '#pullrequestreview-1' } }
+    },
+    sessionPolicy: () => ({}),
+    pullPolicy: () => ({ managed: true, allowed: ['submit-review'], actions: [] }),
+    tools: {} }
+  const services = {
+    sessionController: { resolveAgent: async id => ({ agent: id === 's1' ? { session: { id }, model: { current: () => 'm' } } : undefined }),
+      state: async () => ({ running: false }), events: async () => ({ cursor: 0, hasMore: false, records: [] }) },
+    workingDirectory: { get: () => repo },
+    subprocess: realSubprocess,
+    sandbox: { confine: () => { throw new Error('unconfined in this test') } },
+    sandboxPolicy: { resolve: () => ({ mode: 'danger-full-access' }) },
+    shellCapabilities: { coworkTeam: { confirmAction: async request => { confirmations.push(request); return answer } } }
+  }
+  let handler, provided
+  const ctx = { get: name => services[name], effect: () => {}, provide: (_name, value) => { provided = value }, logger: { warn() {} },
+    inject: (_names, callback) => callback({ webServer: { register: route => { handler = route.handler; return () => {} } }, effect: fn => fn() }) }
+  const { apply } = await import('../harness/development-workbench/index.js')
+  apply(ctx, { githubSource: 'extension-only', workbenchProvider: { id: 'ext', module }, nativeCoworkConfirmation: true })
+  // The signed provider's live loader entry, as DSH's loader would hold it.
+  const entry = { options: { id: 'ext' }, fiber: { effect() {} }, moduleNamespace: await import(pathToFileURL(module).href) }
+  entry.parent = { tree: { store: { ext: entry } } }
+  await provided.register.call({ ctx: { fiber: { entry } } }, extension)
+  const server = createServer((req, res) => handler(req, res))
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const port = /** @type {any} */ (server.address()).port
+  const call = async payload => {
+    const reply = await (await fetch(`http://127.0.0.1:${port}/fig-development-workbench/submit-review`, { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ session: 's1', url: REQ, head, ...payload }) })).json()
+    if (!reply.ok) throw new Error(JSON.stringify(reply))
+    return reply.value
+  }
+  const comments = [{ path: 'a.txt', line: 1, side: 'RIGHT', body: 'Why?' }, { path: 'a.txt', line: 1, side: 'LEFT', body: 'And this?' }]
+
+  // Declined: the extension never sees the review.
+  assert.deepEqual(await call({ event: 'COMMENT', body: 'Looks odd', comments, language: 'zh' }), { refused: 'not-authorized' })
+  assert.deepEqual(confirmations, [{ action: 'review', target: `评论 · ${REQ} · 2 条行评论` }])
+  assert.deepEqual(submitted, [])
+
+  // Confirmed: the dialog named the decision that is submitted; `action` stays the signed `review`.
+  answer = true
+  assert.deepEqual(await call({ event: 'APPROVE', body: '', comments: [], language: 'en' }), { submitted: true, url: REQ + '#pullrequestreview-1' })
+  assert.deepEqual(confirmations.at(-1), { action: 'review', target: `Approve · ${REQ}` })
+  assert.deepEqual(submitted.map(review => review.event), ['APPROVE'])
+  await call({ event: 'REQUEST_CHANGES', body: 'Fix it', comments: comments.slice(0, 1), language: 'en' })
+  assert.deepEqual(confirmations.at(-1), { action: 'review', target: `Request changes · ${REQ} · 1 line comment` })
+  await call({ event: 'REQUEST_CHANGES', body: 'Fix it, please', comments: comments.slice(0, 1) })
+  assert.deepEqual(confirmations.at(-1), { action: 'review', target: `要求修改 · ${REQ} · 1 条行评论` }, 'without a language the page default (Chinese) applies')
 })

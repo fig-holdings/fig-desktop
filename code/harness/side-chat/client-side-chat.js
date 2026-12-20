@@ -251,7 +251,7 @@ export function sideChat(react, portal) {
           const parsed = parseSideChatAddress(address)
           if (!parsed) throw new Error('fig-side-chat: invalid address')
           if (signal.aborted) return
-          const reference = ctx.sessions.retain(parsed.child, { source: 'sidebarChat', signal })
+          const reference = ctx.sessions.retain(parsed.child, { source: 'sidebarChat', facets: { conversation: true }, signal })
           try {
             yield { ok: true, value: { ...parsed, reference } }
             await settled(signal)

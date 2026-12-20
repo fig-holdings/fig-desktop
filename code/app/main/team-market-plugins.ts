@@ -3,7 +3,6 @@ import { dirname, join } from 'node:path'
 import { readJsonFile, writeRecord } from '../../harness/shared/atomic-json.ts'
 import type { ExternalPluginState } from '../../harness/shared/profile-contract.ts'
 import { updateSelectedBundles } from './web-profile'
-import { packageName as bundleName } from './profile'
 
 
 interface PausedBundle { name: string, spec: string }
@@ -18,11 +17,13 @@ export async function teamBundleAllowlist(dshEntry: string, figBundles: readonly
   return { admitted, shipped: new Map(shipped) }
 }
 
+/** Any name a selection may hold, not only one Fig's own loader accepts: a paused package of any name comes back (audit F-9). */
+const recordedName = (name: unknown): name is string => typeof name === 'string' && name.length > 0 && name.length <= 214 && !/[\u0000-\u001f\u007f]/.test(name)
+
 function readPaused(raw: any): PauseRecord {
   return {
-    order: Array.isArray(raw?.order) ? raw.order.filter((name: unknown) => typeof name === 'string' && bundleName.test(name)) : [],
-    paused: Array.isArray(raw?.paused) ? raw.paused.filter((entry: any) => typeof entry?.name === 'string' &&
-      bundleName.test(entry.name) && typeof entry.spec === 'string') : []
+    order: Array.isArray(raw?.order) ? raw.order.filter(recordedName) : [],
+    paused: Array.isArray(raw?.paused) ? raw.paused.filter((entry: any) => recordedName(entry?.name) && typeof entry.spec === 'string') : []
   }
 }
 
@@ -55,12 +56,14 @@ export async function applyTeamMarketPolicy(home: string, allow: boolean, admitt
       const restore = retained.map(entry => entry.name).filter(name => !selected.includes(name))
       return { next: restoreOrder(selected, record.order, restore), changed: restore }
     }
-    const blocked = selected.filter((name): name is string => typeof name === 'string' && bundleName.test(name) && !trusted.has(name))
-    const pausing = blocked.flatMap(name => typeof dependencies[name] === 'string' ? [{ name, spec: dependencies[name] }] : [])
-    result.blocked = Object.keys(dependencies).filter(name => bundleName.test(name) && !trusted.has(name))
+    // Every selected package outside the trusted list is turned off, whatever its name (audit F-9): a name Fig's own
+    // pattern would not accept (`a~b`) is no reason to keep loading it.
+    const blocked = selected.filter((name): name is string => typeof name === 'string' && !trusted.has(name))
+    const pausing = blocked.flatMap(name => recordedName(name) && Object.hasOwn(dependencies, name) && typeof dependencies[name] === 'string' ? [{ name, spec: dependencies[name] }] : [])
+    result.blocked = [...new Set([...Object.keys(dependencies).filter(name => !trusted.has(name)), ...blocked])]
     return { next: selected.filter(name => !blocked.includes(name as string)), changed: blocked,
       beforeWrite: pausing.length ? () => writeRecord(path, {
-        order: [...new Set([...record.order, ...selected.filter((name): name is string => typeof name === 'string')])],
+        order: [...new Set([...record.order, ...selected.filter(recordedName)])],
         paused: [...retained.filter(entry => !pausing.some(item => item.name === entry.name)), ...pausing]
       }) : undefined }
   }).catch((error: NodeJS.ErrnoException) => {

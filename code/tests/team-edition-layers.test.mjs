@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { cloudDirect, continuedGroups, lockedProvider, projectTeamGroups } from '../harness/fig-skin/client-team-models.js'
-import { teamUnits, unitState } from '../harness/fig-skin/client-team-plugins.js'
+import { quietOff, teamUnits, unitState } from '../harness/fig-skin/client-team-plugins.js'
 import { parseDescriptor } from '../app/main/profile.ts'
 
 // The team model picker, and a team plugin group's two layers with the Team plugins tab.
@@ -140,4 +140,11 @@ test('cloud Models settings: routes the Profile names are read-only cards (QA07)
   assert.equal(lockedProvider('my-openai', settings), false)
   assert.equal(lockedProvider('cowork', teamModels({ organizationProviders: ['cowork'] })), true, 'no cloud list still locks the organization route')
   assert.equal(lockedProvider('cowork', undefined), false)
+})
+
+// Cowork #136: the organization's choices are grey notes on their cards, faults stay alerts. The unsubscribed card itself
+// exists only in a Fig Cowork managed Profile (external-plugins.ts adds teamPlugins entries without a package there).
+test('team plugin reasons: unsubscribed, tenant and member are quiet notes; a platform pause or a failure is an alert', () => {
+  for (const off of ['unsubscribed', 'tenant', 'member']) assert.equal(quietOff(off), true, off)
+  for (const off of ['platform', 'requires', undefined]) assert.equal(quietOff(off), false, String(off))
 })

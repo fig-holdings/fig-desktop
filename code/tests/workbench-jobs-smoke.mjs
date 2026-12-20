@@ -1,5 +1,6 @@
-// 研发工作台 against the real DSH job list: 「查看输出」 opens DSH's own header list (a local adaptation, see the technical
-// notes' ledger), a job stops from the card, and the ⋯ menu holds no duplicate of the path menu and closes on Escape.
+// 研发工作台 as rows of DSH's 环境 section of the Session panel, beside DSH's own sections
+// (user 2026-12-16); a real background job shows in DSH's 后台任务, and the rows repeat neither the job nor the
+// working folder (user 2026-12-15).
 // Offline, temporary Profile, no model; the repository is only read.
 import assert from 'node:assert/strict'
 import { writeFile } from 'node:fs/promises'
@@ -31,38 +32,31 @@ try {
   await probe('stop', { id: item.id })
   for (let i = 0; i < 50 && !await probe('idle', {}); i++) await page.waitForTimeout(200)
   const card = page.locator('[data-fig-workbench="docked"]')
-  if (!await card.isVisible().catch(() => false)) await page.locator('[data-fig-workbench-button]').click()
+  if (!await card.isVisible().catch(() => false)) await page.locator('[data-session-panel-toggle]:visible').first().click()
   await card.locator('[data-fig-workbench-repository]').waitFor({ timeout: 20_000 })
-  // ⋯ menu: copy path lives in the path row only.
-  await card.getByRole('button', { name: /^(更多|More)$/ }).click()
-  checks.moreMenu = await card.locator('[role="menu"] [role="menuitem"]').allInnerTexts()
-  assert.deepEqual(checks.moreMenu, ['复制分支名', '在新工作树中开新会话…'])
-  // Escape closes it, as it closes the path and pull request menus.
-  await page.keyboard.press('Escape')
-  checks.moreMenuClosed = await card.locator('[role="menu"]').count() === 0
-  assert.ok(checks.moreMenuClosed)
-  // A real background job: 查看输出 opens DSH's own job list through the trigger holding the job count.
+  // DSH 0.3's 环境 section carries the workbench as rows: no 研发工作台 section, title, refresh or ⋯ menu of its own.
+  checks.inEnvironment = await page.locator('[data-session-panel-section="environment"] [data-fig-workbench="docked"]').count() === 1
+  assert.ok(checks.inEnvironment)
+  checks.noOwnSection = await page.locator('[data-session-panel-section="fig-development-workbench"]').count() === 0
+  assert.ok(checks.noOwnSection)
+  checks.noControlRow = await card.getByRole('button', { name: /^(刷新|Refresh|更多|More)$/ }).count() === 0
+  assert.ok(checks.noControlRow)
+  // A real background job: DSH's 后台任务 lists it; the 研发工作台 section shows no job and no working folder row.
   const job = await probe('call', { id: item.id, name: 'bash', args: { command: 'sleep 30', description: 'Workbench P1 job', run_in_background: true } })
   checks.jobStarted = Boolean(job)
-  const view = card.locator('[data-fig-workbench-jobs] button').filter({ hasText: /查看输出|View output/ })
-  await view.waitFor({ timeout: 20_000 })
-  await view.click()
-  await page.waitForTimeout(400)
-  // The expanded header button is DSH's job list (its label is the job count).
-  const opened = page.locator('[data-slot="conversation.session.header.actions"] button[aria-expanded="true"]')
-  checks.openedLabel = await opened.first().getAttribute('aria-label')
-  assert.match(checks.openedLabel ?? '', /后台任务|job/i)
-  assert.equal(await card.locator('[data-fig-workbench-output-missing]').count(), 0)
-  await page.screenshot({ path: join(evidence, 'job-list-open.png') })
-  await page.keyboard.press('Escape')
-  // Stop it from the card (two presses), as before.
-  const stop = card.locator('[data-fig-workbench-jobs] button').filter({ hasText: /^(停止|Stop)$/ })
-  await stop.click(); await card.locator('[data-fig-workbench-jobs] button').filter({ hasText: /确认停止|Confirm/ }).click()
-  await card.getByText(/没有运行中的任务|Nothing running/).waitFor({ timeout: 20_000 }); checks.jobStopped = true
+  const list = page.locator('[data-session-panel-section="background-jobs"]')
+  await list.getByText('sleep 30').first().waitFor({ timeout: 20_000 })
+  checks.jobInDshList = true
+  checks.noRepeatedJobs = await card.getByText('sleep 30').count() === 0 && await card.locator('[data-fig-workbench-jobs]').count() === 0
+  assert.ok(checks.noRepeatedJobs, 'the section does not repeat DSH\'s background jobs')
+  checks.noRepeatedFolder = await card.locator('[data-fig-workbench-path]').count() === 0
+  assert.ok(checks.noRepeatedFolder, 'the section does not repeat DSH\'s working folder')
+  await page.screenshot({ path: join(evidence, 'panel-sections.png') })
+  await probe('stop', { id: item.id })
   checks.repositoryUntouched = git('status', '--porcelain=v1') === 'MM a.txt\n M b.txt\n'
   assert.ok(checks.repositoryUntouched)
   passed = true
-  await writeFile(join(evidence, 'result.json'), JSON.stringify({ date: new Date().toISOString().slice(0, 10), scope: 'development-workbench: View output against the real DSH job list, stop from the card, ⋯ menu', status: 'pass', checks,
+  await writeFile(join(evidence, 'result.json'), JSON.stringify({ date: new Date().toISOString().slice(0, 10), scope: 'development-workbench as rows of DSH\'s 环境 section, beside its working folder and background jobs', status: 'pass', checks,
     not_verified: ['packaged app', 'job output contents (DSH renders them)'] }, null, 2))
   console.log('PASS', JSON.stringify(checks))
 } catch (error) { await page?.screenshot({ path: join(evidence, 'failure.png') }); throw error } finally { await app?.close(); await cleanUp(state.profile, passed) }

@@ -16,7 +16,8 @@ try {
   const { runOwnedAgent } = await import('../../work/build/main/shared/owned-agent.js')
   let wrapper
   apply({ tools: { get: () => ({ timeoutMs: 400 }) }, on: (event, fn) => { assert.equal(event, 'tools/execute'); wrapper = fn } })
-  const exec = { name: 'delegate_agent', signal: new AbortController().signal, agent: {} }
+  // DSH 0.3 reads the tool's timeout from the call's definition (0.2.2: ctx.tools.get above).
+  const exec = { name: 'delegate_agent', definition: { timeoutMs: 400 }, signal: new AbortController().signal, agent: {} }
   const upstream = exec.signal
   const started = performance.now()
   const record = join(cwd, 'pids.json')

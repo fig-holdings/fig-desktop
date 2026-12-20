@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
-import { readFile, realpath, stat } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { lstat, open, realpath, stat } from 'node:fs/promises'
 import { dirname, join, relative, sep } from 'node:path'
 import { readJsonFile, writeRecord } from './atomic-json.ts'
 import { dshHome } from './dsh-plugin.js'
@@ -64,12 +65,54 @@ async function readPlan(cwd, startup) {
   }
   const sections = []
   for (const ancestor of ancestors) {
-    const path = join(ancestor, 'AGENTS.md')
-    const metadata = await stat(path).catch(error => { if (error.code !== 'ENOENT') throw error })
-    if (!metadata?.isFile()) continue
-    sections.push({ path: await realpath(path), text: metadata.size > maxSource ? undefined : await readFile(path, 'utf8') })
+    const section = await readSource(root, join(ancestor, 'AGENTS.md'))
+    if (section) sections.push(section)
   }
   return {...budgetedPlan(sections), cwd: directory}
+}
+
+const inside = (root, path) => { const rel = relative(root, path); return rel !== '..' && !rel.startsWith('..' + sep) && !rel.startsWith(sep) }
+
+/**
+ * One ancestor's AGENTS.md, read from the file it is when opened: opened without following a final link (a link is
+ * resolved first and followed only to a file inside the Workspace), checked on the same handle to be a regular file,
+ * and read up to the size limit. Absent: undefined. Not loaded: `skipped` names why.
+ * @param {string} root @param {string} path
+ * @returns {Promise<{ path: string, text?: string, skipped?: 'outside' | 'not-file' } | undefined>}
+ */
+async function readSource(root, path) {
+  const link = await lstat(path).catch(error => { if (error.code !== 'ENOENT') throw error })
+  if (!link) return undefined
+  let target = path
+  if (link.isSymbolicLink()) {
+    const resolved = await realpath(path).catch(error => { if (error.code !== 'ENOENT' && error.code !== 'ELOOP') throw error })
+    // A dangling link is no file, as before.
+    if (!resolved) return undefined
+    if (!inside(root, resolved)) return { path, skipped: 'outside' }
+    target = resolved
+  }
+  // O_NONBLOCK: a FIFO put in its place opens at once and is refused as not a file, instead of blocking the turn.
+  const handle = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(error => {
+    // Replaced by a link (ELOOP) or removed since: not loaded this time.
+    if (error.code === 'ELOOP') return 'link'
+    if (error.code !== 'ENOENT') throw error
+  })
+  if (handle === 'link') return { path, skipped: 'not-file' }
+  if (!handle) return undefined
+  try {
+    const metadata = await handle.stat()
+    if (!metadata.isFile()) return { path: target, skipped: 'not-file' }
+    if (metadata.size > maxSource) return { path: target, text: undefined }
+    const buffer = Buffer.alloc(maxSource + 1)
+    let length = 0
+    while (length < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length)
+      if (!bytesRead) break
+      length += bytesRead
+    }
+    // Grew past the limit after the size was read: too large, as if it had been when checked.
+    return { path: target, text: length > maxSource ? undefined : buffer.subarray(0, length).toString('utf8') }
+  } finally { await handle.close() }
 }
 
 const header = path => `\n\nInstructions from: ${path}\n`
@@ -79,12 +122,16 @@ const header = path => `\n\nInstructions from: ${path}\n`
  * then truncate the most specific remaining file, and name what was left out instead of failing the turn.
  */
 export function budgetedPlan(sections, max = limit) {
-  const omitted = sections.filter(section => section.text === undefined).map(section => section.path)
+  const omitted = sections.filter(section => section.text === undefined && !section.skipped).map(section => section.path)
   let kept = sections.filter(section => section.text !== undefined)
+  // Files not loaded for what they are (a link out of the Workspace, not a regular file), named with the reason.
+  const skipped = sections.filter(section => section.skipped)
+    .map(section => `${section.path} (${section.skipped === 'outside' ? 'links outside the Workspace' : 'not a regular file'})`)
+  const skippedNotice = skipped.length ? `\n\nWorkspace instructions skipped: ${skipped.join('; ')}.` : ''
   const size = list => Buffer.byteLength(list.map(section => header(section.path) + section.text).join(''))
-  const notice = (paths, truncated) => paths.length || truncated
+  const notice = (paths, truncated) => skippedNotice + (paths.length || truncated
     ? `\n\nWorkspace instruction budget: ${[...paths.map(path => 'omitted ' + path), ...(truncated ? ['truncated ' + truncated] : [])].join('; ')}.`
-    : ''
+    : '')
   const dropped = new Set()
   while (kept.length > 1 && size(kept) + Buffer.byteLength(notice([...omitted, kept[0].path])) > max) {
     const first = kept.shift(); omitted.push(first.path); dropped.add(first)
@@ -98,7 +145,7 @@ export function budgetedPlan(sections, max = limit) {
   }
   return { text: kept.map(section => header(section.path) + section.text).join('') + notice(omitted, truncated),
     sections: sections.map(section => ({path: section.path,
-      status: section.text === undefined ? 'omitted-size' : dropped.has(section) ? 'omitted-budget' : truncatedSource === section ? 'truncated' : 'included',
+      status: section.skipped ? 'skipped-' + section.skipped : section.text === undefined ? 'omitted-size' : dropped.has(section) ? 'omitted-budget' : truncatedSource === section ? 'truncated' : 'included',
       contentDigest: section.text === undefined ? 'unknown' : createHash('sha256').update(section.text).digest('hex')})) }
 
 }

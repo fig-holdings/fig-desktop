@@ -1,7 +1,8 @@
-import { BrowserWindow, net, type WebContents, type Session } from 'electron'
+import { BrowserWindow, type WebContents, type Session } from 'electron'
 import { realpath } from 'node:fs/promises'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { isAbsolute, relative, sep } from 'node:path'
+import { serveConfinedFile } from './confined-file'
 import { interactiveTarget, previewKeys, type PreviewStep } from '../../harness/shared/preview-policy'
 
 export interface StepResult { index: number; action: string; status: 'pass' | 'fail' | 'skipped' | 'cancelled'; elapsedMs: number; observation?: string; error?: string }
@@ -52,11 +53,11 @@ export async function stepGuard(job: StepJob, page: WebContents, session: Sessio
   })
   if (target.protocol === 'file:') {
     session.protocol.handle('file', async request => {
-      if (failure || !await allowed(request.url)) {fail('File resource escapes the approved realpath root'); return new Response('', {status: 403})}
-      const canonical = pathToFileURL(await realpath(fileURLToPath(request.url))).href
-      const response = await net.fetch(canonical, {bypassCustomProtocolHandlers: true})
-      const headers = new Headers(response.headers); headers.append('Content-Security-Policy', csp)
-      return new Response(response.body, {status: response.status, headers})
+      if (failure) return new Response('', {status: 403})
+      const response = await serveConfinedFile(root, request.url)
+      if (response.status === 403) fail('File resource escapes the approved realpath root')
+      else response.headers.append('Content-Security-Policy', csp)
+      return response
     })
   }
   const navigation = (event: Electron.Event, value: string) => {

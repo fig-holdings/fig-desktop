@@ -4,14 +4,18 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { isolatedProfile, launchFig, workbenchPage, cleanUp, until, emergencyReport } from '../scripts/isolated-fig.mjs'
+import { withoutNextStepHint } from './helpers/fig-smoke.mjs'
 import { isolatedDevEnvironment } from '../scripts/dev-isolation.mjs'
 const evidence = process.argv.find(a => a.startsWith('--evidence='))?.slice(11)
 assert.ok(evidence)
 await mkdir(evidence)
 const state = await isolatedProfile('activity-native', { base: isolatedDevEnvironment(),
   extraEnv: p => ({ GROK_HOME: join(p, 'grok'), GROK_AUTH_PATH: join(p, 'grok/auth.json'), CODEX_HOME: join(p, 'codex') }) })
+// The project filter is off by default (user 2026-12-09); this smoke checks it, so its Profile turns it on.
+const descriptorPath = join(state.dshHome, 'fig/profile.json')
+const descriptor = JSON.parse(await readFile(descriptorPath, 'utf8').catch(() => '{}'))
+await writeFile(descriptorPath, JSON.stringify({ ...descriptor, shell: { ...descriptor.shell, activity: { filter: true } } }))
 await writeFile(join(state.dshHome, 'fig/attention/preferences.json'), JSON.stringify({ schema: 1, notifications: false, dock: true }))
-await writeFile(join(state.dshHome, 'fig/next-step.json'), JSON.stringify({ enabled: false }))
 await writeFile(join(state.dshHome, 'profiles/web/cordis.patch.yml'), JSON.stringify([
   { id: 'workspace-controller', config: { documentsDirectory: state.documents } }, {
     insert: [
@@ -20,7 +24,7 @@ await writeFile(join(state.dshHome, 'profiles/web/cordis.patch.yml'), JSON.strin
   }
 ]))
 const expected = [
-  'four-groups', 'project-global-count', 'batch-identity-race', 'pending-running-overlap', 'failure-dock-ack', 'restart-persistence', 'card-not-read', 'foreground-result-read', 'overlay-not-read',
+  'four-groups', 'project-global-count', 'batch-identity-race', 'pending-running-overlap', 'failure-dock-ack', 'dsh-unread-follows', 'restart-persistence', 'card-not-read', 'foreground-result-read', 'overlay-not-read',
   'structured-quota', 'known-undo-new-event', 'covered-window-not-read', 'snooze-write-failure', 'snooze-restart-expiry', 'archive-membership', 'light-dark-narrow'
 ]
 const report = {
@@ -58,6 +62,7 @@ const nav = async (id) => {
 }
 const launch = async () => {
   app = await launchFig(state.env)
+  await withoutNextStepHint(app)
   page = await workbenchPage(app)
   if (first) {
     first = false
@@ -128,6 +133,14 @@ try {
   await probe('followup', { id: b.id, text: 'Fail offline turn' })
   await wait(async () => (await info()).rows.find(r => r.sessionId === b.id)?.failures.length === 1)
   await page.screenshot({ path: join(evidence, 'activity-active.png') })
+  // DSH 0.3's own sidebar status for a Session row: its screen-reader labels (运行出错 / 未读 while unread).
+  const dshRowStatus = title => page.evaluate(title => {
+    const sidebar = document.querySelector('[data-slot="sidebar"]') ?? document.body
+    const label = [...sidebar.querySelectorAll('*')].find(node => node.childElementCount === 0 && node.textContent.trim() === title)
+    return label?.closest('[role="treeitem"]')?.textContent
+  }, title)
+  await page.locator('[data-slot="sidebar"]').getByText('project-b', { exact: true }).first().click()
+  const dshUnreadBefore = await wait(async () => /运行出错|未读/.test(await dshRowStatus('Synthetic task B') ?? '') && await dshRowStatus('Synthetic task B'))
   await record('failure-dock-ack', async () => {
     await wait(async () => await app.evaluate(({ app }) => app.dock.getBadge()) === '2')
     const card = page.getByRole('region', { name: '异常', exact: true }).locator('article').filter({ hasText: 'Synthetic task B' })
@@ -142,6 +155,11 @@ try {
     const r = (await info()).rows.find(r => r.sessionId === b.id)
     assert.equal(r.failures.length, 1)
     assert.equal(r.failures[0].known, true)
+  })
+  // Fig is the reference for read state (2026-12-15): knowing B's failure in Task activity clears DSH's row status too.
+  await record('dsh-unread-follows', async () => {
+    assert.match(dshUnreadBefore, /运行出错|未读/)
+    await wait(async () => !/运行出错|未读/.test(await dshRowStatus('Synthetic task B') ?? '运行出错'))
   })
   await probe('attentionPending', { id: a.id, cancel: true })
   await probe('cancel', { id: a.id })

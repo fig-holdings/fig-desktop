@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { Readable } from 'node:stream'
 import { readJsonFile, writeRecord } from '../harness/shared/atomic-json.ts'
 import { ttlCache } from '../harness/shared/cache.js'
-import { pageRoute, readJsonBody, RouteError } from '../harness/shared/http.js'
+import { pageRoute, readJsonBody, registerPageRoute, RouteError } from '../harness/shared/http.js'
 import { figPlugins } from '../harness/plugins.ts'
 import { tempDir } from './helpers/temp-dir.mjs'
 
@@ -24,12 +24,12 @@ test('the cache shares one load, reuses it until it expires and reloads for anot
   assert.equal(cache.last, undefined)
 })
 
-function call(route, endpoint, body, { method = 'POST', rejection, context } = {}) {
+function call(route, endpoint, body, { method = 'POST', context } = {}) {
   const req = Readable.from(body === undefined ? [] : [typeof body === 'string' ? body : JSON.stringify(body)])
   Object.assign(req, { method, url: '/fig-test/' + endpoint })
   return new Promise(resolve => {
     const res = { writeHead(status) { this.status = status }, end(text) { resolve({ status: this.status, body: JSON.parse(text) }) } }
-    route({ requestRejection: () => rejection }, req, res, context)
+    route({ kind: 'page' }, req, res, context)  // the Peer DSH admitted (0.3)
   })
 }
 
@@ -45,13 +45,24 @@ test('a page route answers checked POSTs and never echoes endpoint errors', asyn
   })
   assert.deepEqual(await call(route, 'echo', { a: 1 }, { context: 'c' }), { status: 200, body: { ok: true, value: { payload: { a: 1 }, context: 'c' } } })
   assert.deepEqual((await call(route, 'echo')).body.value.payload, {})
-  assert.equal((await call(route, 'echo', {}, { rejection: 403 })).status, 403)
   assert.equal((await call(route, 'echo', {}, { method: 'GET' })).status, 404)
   assert.equal((await call(route, 'missing', {})).status, 404)
   assert.equal((await call(route, 'echo', 'not json')).status, 400)
   assert.equal((await call(route, 'echo', { text: 'x'.repeat(64) })).status, 413)
   assert.equal((await call(route, 'strict', {})).status, 400)
   assert.deepEqual(await call(route, 'broken', {}), { status: 200, body: { ok: false, error: { code: 'TEST', message: 'failed broken' } } })
+})
+
+test('a page route asks DSH to admit only authenticated Peers unless it checks its own credential', () => {
+  // From DSH 0.3 the web server admits each request (auth) and hands the route the Peer; requestRejection is gone.
+  const registered = []
+  const ctx = { inject: (_deps, fn) => fn({ effect: (register, label) => registered.push({ ...register(), label }), webServer: { register: options => options } }) }
+  const handler = (peer, req, res) => ({ peer, req, res })
+  registerPageRoute(ctx, '/fig-a', 'a', handler)
+  registerPageRoute(ctx, '/fig-b', 'b', handler, { auth: 'anonymous' })
+  assert.deepEqual(registered.map(({ kind, path, auth, label }) => ({ kind, path, auth, label })), [
+    { kind: 'prefix', path: '/fig-a', auth: 'required', label: 'a' }, { kind: 'prefix', path: '/fig-b', auth: 'anonymous', label: 'b' }])
+  assert.deepEqual(registered[0].handler('req', 'res', 'peer'), { peer: 'peer', req: 'req', res: 'res' })
 })
 
 test('a JSON body keeps a character split across chunks', async () => {

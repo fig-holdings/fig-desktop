@@ -11,7 +11,7 @@ class Refusal { status: number; constructor(status: number) { this.status = stat
  * and the one-use capability main handed this Host at start (bootstrap.js). Each read names the Host
  * generation it expects, also from bootstrap.js.
  */
-export function desktopBridge(capability: string, generation: string, attention: FigAttention) {
+export function desktopBridge(capability: string, generation: string, attention: FigAttention, sessions?: () => Promise<unknown>) {
   const reads: Record<string, (payload: any) => Promise<unknown> | unknown> = {
     '/fig-desktop/attention/read': payload => {
       if (Object.keys(payload).some(key => !['generation', 'cursor'].includes(key)) || (payload.cursor !== undefined && (!Number.isSafeInteger(payload.cursor) || payload.cursor < 0))) throw new Refusal(409)
@@ -28,7 +28,14 @@ export function desktopBridge(capability: string, generation: string, attention:
     '/fig-desktop/activity': async payload => {
       if (Object.keys(payload).some(key => key !== 'generation')) throw new Refusal(409)
       return {idle: await attention.idle()}
-    }
+    },
+    // Workspaces and recent Sessions (shared/device-sessions.ts), for Fig on this Mac and, through an SSH forward, on the
+    // user's other Macs (multi-device sessions, phase 3). index.js always passes `sessions`; without it the read is left
+    // out and answers 404, as an older Fig's bridge does.
+    ...sessions ? { '/fig-desktop/sessions': async (payload: any) => {
+      if (Object.keys(payload).some(key => key !== 'generation')) throw new Refusal(409)
+      return sessions()
+    } } : {}
   }
   return async (req: IncomingMessage, res: ServerResponse) => {
     const reject = (status: number) => { req.resume(); res.writeHead(status, {'cache-control': 'no-store'}); res.end() }

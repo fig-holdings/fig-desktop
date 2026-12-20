@@ -83,9 +83,11 @@ export function cleanAction(value) {
 
 export function cleanSessionPolicy(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  if (value.targetBranch !== undefined && !safeBranch(value.targetBranch)) return undefined
   return { deliver: cleanAction(value.deliver), linkedPulls: Array.isArray(value.linkedPulls)
     ? [...new Set(value.linkedPulls.filter(url => targetRepo(url)))].slice(0, 30) : [], branchFor: safeBranch(value.branchFor) ? value.branchFor : undefined,
-    allowPush: value.allowPush === true, allowCreatePull: value.allowCreatePull === true }
+    targetBranch: value.targetBranch, draftDefault: value.draftDefault !== false,
+    allowPush: value.allowPush === true, allowCreatePull: value.allowCreatePull === true && (!value.deliver || !!cleanAction(value.deliver)) }
 }
 
 export function cleanPullPolicy(value) {
@@ -93,8 +95,9 @@ export function cleanPullPolicy(value) {
   const merge = value.merge
   const label = textLabel(value.label)
   const mergeLabel = textLabel(merge?.label)
-  const allowed = Array.isArray(value.allowed) ? ['fix', 'agent-review', 'fetch-branch', 'pull-worktree', 'submit-review', 'merge', 'autofix']
-    .filter(name => value.allowed.includes(name) && (!value.managed || name !== 'merge' && name !== 'autofix')) : []
+  // No merge through an extension: merging happens on the code platform (Cowork 2026-12-16), so `merge` is never admitted.
+  const allowed = Array.isArray(value.allowed) ? ['fix', 'agent-review', 'fetch-branch', 'pull-worktree', 'submit-review', 'autofix']
+    .filter(name => value.allowed.includes(name) && (!value.managed || name !== 'autofix')) : []
   return { managed: value.managed, label, merge: value.managed && mergeLabel ? { label: mergeLabel } : undefined, allowed,
     actions: Array.isArray(value.actions) ? value.actions.slice(0, 12).map(cleanAction).filter(Boolean) : [] }
 }

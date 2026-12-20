@@ -8,6 +8,8 @@ import { tr } from './language'
 
 interface Connection { origin: string; generation: string; capability: string }
 interface Target { sessionId: string; eventIdentity: string; navigationId: string }
+/** A notification's target, bound to the service epoch and DSH generation that raised it (audit F-10). */
+interface BoundTarget { target: Target; epoch: number; generation: string }
 interface Dependencies {
   connection: () => Connection | undefined;
   foreground: () => boolean;
@@ -29,7 +31,7 @@ export class DesktopAttention {
   private generation?: string
   private polling = false
   private timer?: ReturnType<typeof setInterval>
-  private target?: Target
+  private target?: BoundTarget
   private attempts = 0
   private navigating = false
   private epoch = 0
@@ -96,7 +98,10 @@ export class DesktopAttention {
         if (stale()) return
         this.scheduled = next // schedule before OS show; crash here may omit one notification, never approve a task
         if (snapshot.preferences.notifications && current !== event.sessionId) this.deps.show(event, () => {
-          this.target = { sessionId: event.sessionId, eventIdentity: event.identity, navigationId: randomUUID() }
+          // A click after a stop, or after DSH started again (another Profile, a new generation), only brings the window
+          // forward: the old Session's identity is never sent to the page now on screen (audit F-10).
+          if (epoch !== this.epoch || this.status === 'stopped' || this.deps.connection()?.generation !== connection.generation) { this.deps.activate(); return }
+          this.target = { target: { sessionId: event.sessionId, eventIdentity: event.identity, navigationId: randomUUID() }, epoch, generation: connection.generation }
           this.attempts = 0; this.deps.activate(); void this.navigate()
         })
       }
@@ -108,11 +113,13 @@ export class DesktopAttention {
     if (!this.target || this.navigating || this.attempts >= 10) return
     const connection = this.deps.connection()
     if (!connection) return
-    const target = this.target
+    const bound = this.target, target = bound.target
+    // Only to the DSH that raised it, in the same service epoch; otherwise the target is dropped (audit F-10).
+    if (bound.epoch !== this.epoch || this.status === 'stopped' || bound.generation !== connection.generation) { this.target = undefined; return }
     this.navigating = true; this.attempts++
     try {
       const ack = await this.execute(`window.${attentionNavigateGlobal}?.(${JSON.stringify(target)})`, connection.origin)
-      if (this.target?.navigationId === target.navigationId && ack?.navigationId === target.navigationId && ack?.accepted === true) this.target = undefined
+      if (this.target?.target.navigationId === target.navigationId && ack?.navigationId === target.navigationId && ack?.accepted === true) this.target = undefined
     } catch { /* Workbench not ready. Keep the latest target for bounded retries. */ }
     finally { this.navigating = false }
   }
@@ -120,13 +127,16 @@ export class DesktopAttention {
 
 /** Fixed loopback endpoint on the Host's desktop bridge (harness/shell-bridge/bridge.ts): no redirects,
  * the capability header, bounded JSON, a timeout and the generation this Host was started with. */
-function readBridge(connection: Connection, path: string, payload: object, timeout: number): Promise<unknown> {
+export function readBridge(connection: Connection & { host?: string }, path: string, payload: object, timeout: number): Promise<unknown> {
   const url = new URL(path, connection.origin)
-  if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port || url.username || url.password) return Promise.reject(new Error('Invalid origin'))
+  // [::1]: another Mac's bridge through its forward (devices.ts); this Mac's own Host is at 127.0.0.1.
+  if (url.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(url.hostname) || !url.port || url.username || url.password) return Promise.reject(new Error('Invalid origin'))
   return new Promise((resolve, reject) => {
     const body = JSON.stringify({generation: connection.generation, ...payload})
-    const req = request(url, {method: 'POST', headers: {'x-fig-attention': connection.capability, 'content-type': 'application/json', 'content-length': Buffer.byteLength(body)}}, res => {
-      if (res.statusCode !== 200) { res.resume(); reject(new Error('Bridge unavailable')); return }
+    // `host`: the Host header the bridge expects when the request reaches it through an SSH forward (device-sessions.ts).
+    const req = request(url, {method: 'POST', headers: {'x-fig-attention': connection.capability, 'content-type': 'application/json', 'content-length': Buffer.byteLength(body),
+      ...connection.host ? {host: connection.host} : {}}}, res => {
+      if (res.statusCode !== 200) { res.resume(); reject(Object.assign(new Error('Bridge unavailable'), {status: res.statusCode})); return }
       let size = 0; const chunks: Buffer[] = []
       res.on('data', chunk => { size += chunk.length; if (size > 256 * 1024) req.destroy(new Error('Too large')); else chunks.push(chunk) })
       res.on('error', reject)

@@ -1,13 +1,14 @@
 import { execFileSync } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, isAbsolute, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { _electron as electron } from 'playwright'
 import { prepareDevRuntime } from './dev-runtime.mjs'
-import { appProcesses, exited, servicePid } from './verification-lifecycle.mjs'
+import { appProcesses, exited, servicePid, stopRecordedDsh } from './verification-lifecycle.mjs'
 
 // Isolated development instances of Fig Desktop for the smoke tests.
 // Each runs this checkout's build with its own window state, DSH data and Documents folder.
@@ -42,20 +43,46 @@ export async function isolatedProfile(name, { base = process.env, extraEnv = () 
       { id: 'workspace-controller', config: { documentsDirectory: documents } }
     ]))
   }
-  // `documents` is the startup directory, so Fig's first-use Workspace is `<documents>/default-workspace`; the
+  // `documents` is the startup directory, which Fig makes DSH's default Workspace (titled by its folder name); the
   // documentsDirectory override above only keeps DSH's own fallback inside the profile should Fig's claim fail.
   // The shared Workspace root also points inside the profile, so no real skills or instruction files are registered.
   const env = { ...base, ...(real ? {} : { DEEPSEEK_API_KEY: 'fig-smoke-catalog-only', DEEPSEEK_BASE_URL: 'http://127.0.0.1:1' }), FIG_DESKTOP_DATA_DIR: profile,
     FIG_DESKTOP_WORKSPACE_DIR: documents, DSH_AGENTS_HOME: join(profile, 'agents') }
   for (const key of ['ELECTRON_RENDERER_URL', 'ELECTRON_RUN_AS_NODE', 'DSH_BUNDLED_SKILL_DIR']) delete env[key]
   if (!real) Object.assign(env, { GROK_HOME: join(profile, 'grok'), GROK_AUTH_PATH: join(profile, 'grok/auth.json'), CODEX_HOME: join(profile, 'codex') })
+  // gh's sign-in moves inside the profile too: a real gh reached by mistake is signed out and cannot query GitHub as the user.
+  if (!real) {
+    for (const key of ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN', 'GH_HOST']) delete env[key]
+    Object.assign(env, { GH_CONFIG_DIR: join(profile, 'gh-config') })
+  }
   Object.assign(env, extraEnv(profile))
-  return { profile, documents, dshHome, workspace: join(documents, 'default-workspace'), env }
+  // The default Workspace is the startup folder itself (user 2026-12-14).
+  return { profile, documents, dshHome, workspace: documents, env }
 }
 
 /** The user's own Grok and Codex CLI state, for a test that signs in with them (pass as `extraEnv`). */
 export const realCliHomes = () => ({ GROK_HOME: process.env.GROK_HOME ?? join(homedir(), '.grok'),
   GROK_AUTH_PATH: process.env.GROK_AUTH_PATH ?? join(homedir(), '.grok/auth.json'), CODEX_HOME: process.env.CODEX_HOME ?? join(homedir(), '.codex') })
+
+/**
+ * A PATH with `directory` (a test's fake command-line tools, such as a fake gh) first, that stays first for DSH's tools.
+ * Fig puts the folder of the Node.js it runs DSH with before the rest of PATH (findNodeRuntime in harness/environment.ts),
+ * and Homebrew's Node shares /opt/homebrew/bin with Homebrew's gh, so a fake gh only first on the test's PATH loses to the
+ * real one. Linking the Node.js Fig would pick (node, npm, npx from the first PATH folder holding all three) into
+ * `directory` makes Fig pick `directory` itself, so its fakes win.
+ * @param {string} directory @param {string} [path]
+ */
+export async function fakeToolsFirst(directory, path = process.env.PATH ?? '') {
+  await mkdir(directory, { recursive: true })
+  const runnable = file => access(file, constants.X_OK).then(() => true, () => false)
+  const tools = ['node', 'npm', 'npx']
+  for (const folder of path.split(delimiter).filter(isAbsolute)) {
+    if (!(await Promise.all(tools.map(tool => runnable(join(folder, tool))))).every(Boolean)) continue
+    for (const tool of tools) await symlink(join(folder, tool), join(directory, tool))
+    return [directory, path].join(delimiter)
+  }
+  throw new Error('No Node.js with npm and npx on PATH to put beside the fake tools')
+}
 
 /** Command shared by windowed tests and the capture tool. */
 export async function figCommand() {
@@ -158,6 +185,8 @@ export async function closeFig(app, timeout = 30_000) {
  * failure, or when Fig or its DSH service is still running.
  */
 export async function cleanUp(profile, passed = true) {
+  // A background DSH (app/main/dsh-host.ts) outlives a Fig that a failed test ended abruptly.
+  await stopRecordedDsh(profile)
   const processes = [...launched.values()].flatMap(({ pid, service }) => appProcesses(pid, service))
   const stopped = await exited(processes)
   if (stopped) launched.clear()

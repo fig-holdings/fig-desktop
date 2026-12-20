@@ -1,10 +1,11 @@
 import { execFile } from 'node:child_process'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { cleanUp, isolatedProfile, launchFig, workbenchPage } from '../scripts/isolated-fig.mjs'
 import { dshLauncher, testedDsh } from './helpers/dsh-launcher.mjs'
+import { pnpmShim } from '../app/main/pnpm-shim.ts'
 
 // Threshold ③ c: the market sample (harness/plugin-samples.json) on the DSH release under test, all installed at
 // once into an isolated profile. Per plugin: installed, listed on the Plugins page. Overall: the workbench opens
@@ -19,6 +20,9 @@ const version = await testedDsh()
 const launcher = await dshLauncher(version)
 if (!launcher) throw new Error(`DSH ${version} is not in Fig's npx cache; build Fig with it first`)
 const { profile, dshHome, env } = await isolatedProfile('plugin-compat')
+// DSH installs plugins with pnpm from PATH. Fig's own launches put its pnpm script first (app/main/pnpm-shim.ts); this
+// smoke calls the DSH CLI itself, so it does the same rather than depend on a pnpm installed on the Mac.
+env.PATH = [await pnpmShim(join(dirname(process.execPath), 'npx'), join(profile, 'pnpm-shim'), env.PATH ?? process.env.PATH ?? ''), env.PATH ?? process.env.PATH ?? ''].join(delimiter)
 const run = promisify(execFile)
 const rows = plugins.map(plugin => ({ ...plugin, installed: false, listed: false, note: '' }))
 const overall = { workbench: false, pluginFailure: '', settings: false, sideChat: false }

@@ -18,13 +18,15 @@ try{
   await page.setViewportSize({width:1200,height:900});await page.locator('[data-slot="sidebar"]').first().locator('[data-slot="settings.launcher"] button[data-signed-out]').click();await page.getByRole('menuitem',{name:'主题外观',exact:true}).hover();await page.getByRole('menuitemradio',{name:theme==='dark'?'深色':'浅色',exact:true}).click()
   for(const width of [900,390]){
    await page.setViewportSize({width,height:900});if(width===390){await page.locator('[data-sidebar-opener]').click();await page.keyboard.press('Escape');await page.waitForTimeout(500)}
-   const pop=page.locator('[data-fig-workbench="popover"]');await page.locator('[data-fig-workbench-button]').click();await pop.waitFor()
-   await page.waitForTimeout(200)
-   const metric=await pop.evaluate(n=>{const b=n.getBoundingClientRect(),content=document.querySelector('[data-conversation-content]'),edge=content.parentElement.getBoundingClientRect();return {right:b.right,edge:edge.right,overflow:document.documentElement.scrollWidth-innerWidth}})
-   assert.ok(Math.abs(metric.edge-metric.right-12)<2,JSON.stringify(metric));assert.equal(metric.overflow,0);checks.push({theme,width,...metric});await capture(`${theme}-${width}`)
+   const pop=page.locator('[data-fig-workbench="overlay"]');await page.locator('[data-session-panel-toggle]:visible').first().click();await pop.waitFor({state:'attached'})
+   await page.waitForFunction(()=>document.querySelector('[data-fig-workbench="overlay"]')?.innerText.trim()==='')
+   assert.equal(await pop.locator('[data-fig-workbench-outputs],[data-fig-checkout-context],[data-fig-workbench-pulls]').count(),0)
+   const metric=await pop.evaluate(n=>{const b=n.getBoundingClientRect();return {left:b.left,right:b.right,width:innerWidth,overflow:document.documentElement.scrollWidth-innerWidth}})
+   // The overlay is DSH's Session panel (DSH places it); the section stays inside the window.
+   assert.ok(metric.left>=0&&metric.right<=metric.width,JSON.stringify(metric));assert.equal(metric.overflow,0);checks.push({theme,width,...metric});await capture(`${theme}-${width}`)
    await page.keyboard.press('Escape');await pop.waitFor({state:'hidden'})
   }
-  await page.setViewportSize({width:1200,height:900});await page.locator('[data-sidebar-right-expand]').click();await page.waitForTimeout(400);await page.locator('[data-fig-workbench-button]').click();await page.locator('[data-fig-workbench="popover"]').waitFor();await capture(`${theme}-1200-right-sidebar`);await page.keyboard.press('Escape');await page.locator('[data-sidebar-right-toggle]').click()
+  await page.setViewportSize({width:1200,height:900});await page.locator('[data-sidebar-right-expand]').click();await page.waitForTimeout(400);await page.locator('[data-session-panel-toggle]:visible').first().click();await page.locator('[data-fig-workbench="overlay"]').waitFor({state:'attached'});await capture(`${theme}-1200-right-sidebar`);await page.keyboard.press('Escape');await page.locator('[data-sidebar-right-toggle]').click()
  }
  await probe('stop',{id:item.id});passed=true;await writeResult(evidence,{status:'pass',checks});console.log('PASS',evidence)
 }catch(e){await page?.screenshot({path:join(evidence,'failure.png')});throw e}finally{await app?.close();await cleanUp(state.profile,passed)}

@@ -53,9 +53,10 @@ try {
     check(entry.child.preset === preset, `child preset ${entry.child.preset}, expected ${preset}`)
     check(entry.child.workspaceId === parent.workspaceId, 'child landed in another workspace')
     check(entry.child.cwd === subReal, `child cwd ${entry.child.cwd}, expected ${subReal}`)
-    // DSH's own session description (source runtime-context; seen on 0.2.2-rc.5) states the policy the child runs under; only
-    // a notice from anywhere else counts as injected.
-    check(!entry.child.messages.some(message => /approval/i.test(message.text) && !['user', 'runtime-context'].includes(message.source)),
+    // DSH's own session description (source runtime-context; seen on 0.2.2-rc.5) states the policy the child runs under, and
+    // from 0.3 its skill catalog (skill-catalog) can mention approvals in a skill's description; only a notice from anywhere
+    // else counts as injected.
+    check(!entry.child.messages.some(message => /approval/i.test(message.text) && !['user', 'runtime-context', 'skill-catalog'].includes(message.source)),
       'child received an injected approval-policy notice')
     check(!!entry.chained?.sessionId, 'chained handoff refused: ' + entry.chained?.error)
     check(entry.grandchild?.preset === preset, `grandchild preset ${entry.grandchild?.preset}`)

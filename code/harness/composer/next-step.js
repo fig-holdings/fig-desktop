@@ -1,8 +1,8 @@
-import { readJsonFile, writeRecord } from '../shared/atomic-json.ts'
 import { contentText } from '../shared/message-text.js'
 
 // Next-step hint: after a completed turn, one short line the user might send next, shown greyed in
-// the empty composer and taken with Tab. It costs one small call on the session's own model.
+// the empty composer and taken with Tab. It costs one small call on the session's own model, and is on whenever this
+// plugin is (no separate switch).
 
 export const system = 'You suggest the next message the user is likely to send to a coding agent. You see a few earlier '
   + 'exchanges for context, then the last one. Base the suggestion on the agent\'s last reply: if it asks the user something, '
@@ -37,16 +37,8 @@ export function exchangeInput(user, reply, earlier = []) {
  * `llm` is DSH's LLM service; `track` reads every session event. `next(sessionId)` answers for the
  * newest completed turn seen since this Host started, and shares one call per turn.
  */
-export function nextStepService({ llm, path, limit = 512 }) {
+export function nextStepService({ llm, limit = 512 }) {
   const sessions = new Map()
-  let enabled
-
-  async function load() {
-    if (enabled === undefined) {
-      enabled = (await readJsonFile(path))?.enabled !== false
-    }
-    return enabled
-  }
 
   async function generate(record, signal) {
     const call = await llm.prepareCall({ provider: record.route.provider, model: record.route.model, maxTokens }, signal, (controls, model) => {
@@ -105,7 +97,7 @@ export function nextStepService({ llm, path, limit = 512 }) {
     },
     async next(sessionId) {
       const record = sessions.get(sessionId)
-      if (record?.ready === undefined || !await load()) return null
+      if (record?.ready === undefined) return null
       const turn = record.ready
       if (record.answer?.turn !== turn) {
         record.pending?.abort()
@@ -119,14 +111,6 @@ export function nextStepService({ llm, path, limit = 512 }) {
       }
       const text = await record.answer.text
       return record.ready === turn && text ? { turn, text } : null
-    },
-    async settings() {
-      return { enabled: await load() }
-    },
-    async enable(value) {
-      enabled = value === true
-      await writeRecord(path, { version: 1, enabled })
-      return { enabled }
     }
   }
 }

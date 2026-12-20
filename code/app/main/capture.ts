@@ -4,7 +4,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { stepGuard, runSteps, bounded, type StepResult } from './capture-steps'
-import { capturedLocally, previewStepPlan, type PreviewStep } from '../../harness/shared/preview-policy'
+import { capturedLocally, previewStepPlan, staticMainFrame, type PreviewStep } from '../../harness/shared/preview-policy'
 import { errorText } from '../../harness/shared/log'
 import { join } from 'node:path'
 
@@ -47,6 +47,23 @@ export interface CaptureResult {
   finalUrl?: string | null
   status?: 'pass' | 'stopped'
   guardFailure?: string
+}
+
+/** Whether a static capture's main frame may show `value` (audit F-5; harness/shared/preview-policy.ts staticMainFrame). */
+export function mainFrameLocal(value: string): boolean {
+  try { return staticMainFrame(new URL(value)) } catch { return false }
+}
+const leftLocal = (value: string) => {
+  let host = ''
+  try { host = new URL(value).host } catch { /* shown without a host */ }
+  return `The page tried to leave the local target${host ? ' for ' + host : ''}; the main frame was kept local`
+}
+
+/** Records the static page's current address as finalUrl, and stops the width if it is no longer local. */
+function stillLocal(page: Electron.WebContents, result: CaptureResult) {
+  const url = page.getURL()
+  result.finalUrl = url
+  if (!mainFrameLocal(url)) throw new Error(leftLocal(url))
 }
 
 export const captureFlag = '--fig-capture='
@@ -125,7 +142,18 @@ async function captureWidth(job: CaptureJob, width: number, partition: string, r
       // exists otherwise deadlocks Chromium's lazy target startup.
       await bounded(window.loadURL('about:blank'), 5000, signal)
       guard = await bounded(stepGuard(job, page, page.session, message => pushLimited(result.failedRequests, message)), 5000, signal)
-    } else page.setWindowOpenHandler(() => ({action: 'deny'}))
+    } else {
+      page.setWindowOpenHandler(() => ({action: 'deny'}))
+      // The main frame stays on a local page (audit F-5): a redirect or navigation elsewhere is stopped and reported.
+      const stay = (event: Electron.Event, value: string) => {
+        if (mainFrameLocal(value)) return
+        event.preventDefault()
+        result.loadError ??= leftLocal(value)
+      }
+      // will-navigate is the main frame's own; a redirect of the main frame is caught by onBeforeRequest (mainFrame
+      // requests), and will-redirect would also fire for subframes, which a static page may load from anywhere.
+      page.on('will-navigate', stay)
+    }
     try {await bounded(window.loadURL(job.url), loadTimeout, signal)} catch (error) {result.loadError ??= errorText(error); if (strict) throw error}
     if (guard) {
       await guard.check()
@@ -134,15 +162,22 @@ async function captureWidth(job: CaptureJob, width: number, partition: string, r
       if (page.isDestroyed() || result.steps.some(step => step.status !== 'pass')) throw new Error(guard.failure ?? 'Steps stopped')
       await guard.check(); result.finalUrl = page.getURL()
     }
+    if (!strict) {
+      // Measured and captured only while the main frame is still a local page; the result says which page it was.
+      stillLocal(page, result)
+    }
     await bounded(page.executeJavaScript('document.fonts ? document.fonts.ready.then(() => true) : true', true), strict ? 5000 : 20000, signal)
     await new Promise(resolve => setTimeout(resolve, 400))
+    if (!strict) stillLocal(page, result)
     const facts = await page.executeJavaScript(`(${measure.toString()})(${JSON.stringify(job.selectors)})`, true)
     result.title ??= facts.title || undefined
     const height = Math.min(Math.max(facts.pageHeight, viewportHeight), maxCaptureHeight)
     if (!strict) window.setContentSize(width, height)
     await new Promise(resolve => setTimeout(resolve, 300))
+    if (!strict) stillLocal(page, result)
     const image = await page.capturePage(), screenshot = join(job.output, `${width}-${job.theme}.png`)
-    await writeFile(screenshot, image.toPNG())
+    if (!strict) stillLocal(page, result)
+    await writeFile(screenshot, image.toPNG(), { mode: 0o600 })
     const {title: _title, ...view} = facts
     return {width, screenshot, ...view}
   } catch (error) {
@@ -170,6 +205,12 @@ export async function capture(job: CaptureJob, signal?: AbortSignal): Promise<Ca
   if (strict) await pageSession.setProxy({mode: 'direct'})
   pageSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
   if (!strict) pageSession.webRequest.onBeforeRequest((details, callback) => {
+    // A main-frame document request that is not local is cancelled (audit F-5); other resources are only counted.
+    if (details.resourceType === 'mainFrame' && !mainFrameLocal(details.url)) {
+      result.loadError ??= leftLocal(details.url)
+      callback({ cancel: true })
+      return
+    }
     try {
       const url = new URL(details.url)
       if (!capturedLocally(url)) pushLimited(result.externalHosts, url.host)
@@ -179,7 +220,7 @@ export async function capture(job: CaptureJob, signal?: AbortSignal): Promise<Ca
   const failed = (entry: string) => pushLimited(result.failedRequests, entry)
   if (!strict) pageSession.webRequest.onCompleted(details => { if (details.statusCode >= 400) failed(`${details.statusCode} ${details.url.slice(0, 200)}`) })
   if (!strict) pageSession.webRequest.onErrorOccurred(details => { if (details.error !== 'net::ERR_ABORTED') failed(`${details.error} ${details.url.slice(0, 200)}`) })
-  await mkdir(job.output, { recursive: true })
+  await mkdir(job.output, { recursive: true, mode: 0o700 })
   for (const width of job.widths) result.views.push(await captureWidth(job, width, partition, result, signal))
   if (strict) result.status = !result.guardFailure && result.steps?.length === job.steps?.length && result.steps?.every(step => step.status === 'pass') && result.views.every(view => !view.error) ? 'pass' : 'stopped'
   return result
@@ -198,7 +239,7 @@ export function runCapture(jobPath: string): void {
     try {
       const job = JSON.parse(readFileSync(jobPath, 'utf8')) as CaptureJob
       const result = await capture(job, controller.signal)
-      await writeFile(join(job.output, 'result.json'), JSON.stringify(result, null, 2))
+      await writeFile(join(job.output, 'result.json'), JSON.stringify(result, null, 2), { mode: 0o600 })
     } catch (error) {
       console.error('fig-capture:', error instanceof Error ? error.message : error)
       code = 1

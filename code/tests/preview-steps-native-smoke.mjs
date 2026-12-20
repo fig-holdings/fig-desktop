@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {createServer} from 'node:http'
 import {mkdir, readFile, writeFile, symlink, cp, readdir} from 'node:fs/promises'
-import {join} from 'node:path'
+import {basename, join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {setTimeout as delay} from 'node:timers/promises'
 import {execFileSync} from 'node:child_process'
@@ -60,7 +60,7 @@ async function launch(never = false) {
   ;({id} = await probe('parent', {workspacePath: state.workspace, cwd: state.workspace, preset: 'workspace-write', title: 'Synthetic preview permissions'}))
   await probe('followup', {id, text: 'Initialize offline fixture.'})
   const row = page.getByText('Synthetic preview permissions', {exact: true}).first()
-  if (!await row.isVisible().catch(() => false)) await page.getByText('默认工作区', {exact: true}).first().click()
+  if (!await row.isVisible().catch(() => false)) await page.getByText(basename(state.documents), {exact: true}).first().click()
   const ack = await page.evaluate(({id}) => window.__figAttentionNavigate({sessionId: id, eventIdentity: 'synthetic', navigationId: 'preview-fixture'}), {id})
   assert.equal(ack.accepted, true)
   await page.locator('[data-conversation-session="' + id + '"]').first().waitFor()

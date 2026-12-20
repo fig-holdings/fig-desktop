@@ -17,7 +17,7 @@ function Startup() {
   const [seconds, setSeconds] = useState(0)
   const choosing = state.startupChoice !== undefined
   const cowork = state.cowork?.screen
-  const busy = !choosing && !cowork && ['idle', 'checking', 'starting', 'stopping'].includes(state.phase)
+  const busy = !choosing && !cowork && ['idle', 'checking', 'starting', 'stopping', 'waiting'].includes(state.phase)
   const ready = state.workbenchAvailable === true
   const appearance = state.appearance ?? initialAppearance
   const english = state.language === 'en'
@@ -93,7 +93,7 @@ function Startup() {
             ? t('下面的插件在工作台启动时出错，工作台因此没有打开。停用后插件仍留在本机，以后可在「插件」页重新开启。', 'These plugins failed while the workbench started, so it did not open. Turned off, they stay installed and can be turned on again on the Plugins page.')
             : t('下面的插件在工作台启动时出错。它们属于 DSH 或 Fig 本身，无法在这里停用，请展开诊断或重新尝试。', 'These plugins failed while the workbench started. They belong to DSH or Fig and cannot be turned off here; open the diagnostics or try again.')}</p>
           <ul className="plugin-list">{(plugins.plugins.length ? plugins.plugins : [t('未知插件', 'Unknown plugin')]).map(name => <li key={name}>{name}</li>)}</ul>
-        </div> : <p className="description">{failed ? state.error : recovering ? t('工作台页面已停止，Fig 会重新打开它。', 'The workbench page stopped. Fig will reopen it.') : state.directoryChange ? t('正在修改目录设置。', 'Changing folder settings.') : t('正在为你准备工作环境。', 'Getting your workspace ready.')}</p>}
+        </div> : <p className="description">{failed ? state.error : recovering ? t('工作台页面已停止，Fig 会重新打开它。', 'The workbench page stopped. Fig will reopen it.') : state.directoryChange ? t('正在修改目录设置。', 'Changing folder settings.') : state.phase === 'waiting' ? t('Fig 已更新。', 'Fig has been updated.') : t('正在为你准备工作环境。', 'Getting your workspace ready.')}</p>}
         <div className={`status ${failed ? 'status-error' : ''}`} role={failed ? 'alert' : 'status'} aria-live="polite">
           {failed ? <span className="error-icon" aria-hidden="true">!</span> : <span className="spinner" aria-hidden="true" />}
           <span>{failed ? t('启动未完成', 'Startup did not finish') : state.workbenchRecovery === 'rate-limited'
@@ -101,7 +101,7 @@ function Startup() {
             : recovering ? t('正在重新打开页面', 'Reopening the page') : state.message}</span>
           {busy && <span className="elapsed" aria-hidden="true">{seconds}s</span>}
         </div>
-        {busy && <p className="hint">{state.directoryChange ? t('修改目录期间请保持应用打开。', 'Keep the app open while folders change.') : t('首次启动需要下载，可能会多等一会儿。', 'The first start downloads DSH and may take a while.')}</p>}
+        {busy && <p className="hint">{state.phase === 'waiting' ? t('进行中的会话不会被打断。', 'Sessions in progress are not interrupted.') : state.directoryChange ? t('修改目录期间请保持应用打开。', 'Keep the app open while folders change.') : t('首次启动需要下载，可能会多等一会儿。', 'The first start downloads DSH and may take a while.')}</p>}
         {failed && <div className="actions">{plugins?.required.length ? <button className="primary" onClick={() => void action(() => window.fig.disablePlugins())}>{t('本次暂停并重启', 'Pause for This Launch and Restart')}</button> : plugins?.disablable.length ? <button className="primary" onClick={() => void action(() => window.fig.disablePlugins())}>{plugins.disablable.length > 1 ? t('停用这些插件并重启', 'Turn Off These Plugins and Restart') : t('停用这个插件并重启', 'Turn Off This Plugin and Restart')}</button> : null}<button className={plugins?.disablable.length || plugins?.required.length ? '' : 'primary'} onClick={() => void action(() => window.fig.retry())}>{t('重新尝试', 'Try Again')}</button><button onClick={() => void action(() => window.fig.quit())}>{t('退出 Fig Desktop', 'Quit Fig Desktop')}</button></div>}
         {recovering && <div className="actions">
           <button onClick={() => void action(() => window.fig.retry())}>{t('重启 DSH', 'Restart DSH')}</button>

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { retain, swapInPlace } from '../scripts/package-delivery.mjs'
+import { loopbackDirect, retain, swapInPlace } from '../scripts/package-delivery.mjs'
 import { tempDir } from './helpers/temp-dir.mjs'
 
 async function bundle(path, value) { await mkdir(path, { recursive: true }); await writeFile(join(path, 'value'), value) }
@@ -38,4 +38,13 @@ test('retention keeps the two newest version folders with a bundle', async t => 
   assert.deepEqual(await retain(root, 2, paths => { trashed = paths }), ['0.1.10', '0.1.9'])
   assert.deepEqual(trashed, [join(root, '0.1.10'), join(root, '0.1.9')])
   assert.ok((await readdir(root)).includes('0.1.2'))
+})
+
+test('packaging steps reach this Mac’s loopback directly, whatever proxy the shell sets', () => {
+  const env = loopbackDirect({ no_proxy: 'localhost,127.0.0.1', NO_PROXY: 'localhost, .local', http_proxy: 'http://proxy:7890', PATH: '/bin' })
+  assert.equal(env.no_proxy, 'localhost,127.0.0.1,::1')
+  assert.equal(env.NO_PROXY, 'localhost,.local,127.0.0.1,::1')
+  assert.equal(env.http_proxy, 'http://proxy:7890', 'other hosts keep the proxy')
+  assert.equal(env.PATH, '/bin')
+  assert.deepEqual([loopbackDirect({}).no_proxy, loopbackDirect({}).NO_PROXY], ['localhost,127.0.0.1,::1', 'localhost,127.0.0.1,::1'])
 })

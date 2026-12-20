@@ -1,8 +1,10 @@
 export type ServicePhase = 'idle' | 'checking' | 'starting' | 'ready' | 'stopping' | 'failed'
+  /** A DSH a previous Fig left running speaks another shell contract; this Fig waits until it is idle (dsh-host.ts). */
+  | 'waiting'
 type Appearance = 'light' | 'dark' | 'system'
 /** The language of Fig's own text: Chinese or English (main/language.ts). */
 export type UiLanguage = 'zh' | 'en'
-export type EditionAction = 'personal' | 'team' | 'signOut' | 'check' | 'removeDevice' | 'web'
+export type EditionAction = 'personal' | 'team' | 'signOut' | 'check' | 'removeDevice' | 'web' | 'devPluginsOn' | 'devPluginsOff'
 export interface EditionState {
   edition: 'personal' | 'team'
   available: boolean
@@ -15,9 +17,19 @@ export interface EditionState {
   /** Cowork named a page where the person fixes this (two-step setup): the screen offers 「去网页完成」 (action `web`). */
   webAction?: boolean
   name?: string
+  /**
+   * The person's picture, same origin: base's `/fig-cowork/team/v1/members/<member>/avatar` (the cloud adds `?v=`).
+   * Only a hint: the page shows it while it loads and falls back to the initial on any error (404 when there is none).
+   */
+  avatarUrl?: string
   organization?: string
   adminConsoleUrl?: string
   allowPersonal?: boolean
+  /**
+   * Cowork's Lab plugins (test channel, NOTICE 2026-12-13): present only where the connection file offers them. `on` trusts
+   * Cowork's test signing keys from the next DSH start; the page shows a 开发版插件 mark beside the account button.
+   */
+  devPlugins?: 'on' | 'off'
 }
 
 export function appearancePreference(value?: unknown): Appearance {
@@ -83,5 +95,13 @@ export const IPC = {
   editionRead: 'fig:edition-read',
   editionAction: 'fig:edition-action',
   editionChanged: 'fig:edition-changed',
-  teamPickFiles: 'fig:dsh-team-pick-files'
+  teamPickFiles: 'fig:dsh-team-pick-files',
+  devicesRead: 'fig:devices-read',
+  devicesAdd: 'fig:devices-add',
+  devicesRemove: 'fig:devices-remove',
+  devicesReconnect: 'fig:devices-reconnect',
+  devicesChanged: 'fig:devices-changed',
+  devicesSessions: 'fig:devices-sessions',
+  devicesSessionsChanged: 'fig:devices-sessions-changed',
+  devicesOpen: 'fig:devices-open'
 } as const

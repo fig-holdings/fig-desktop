@@ -31,7 +31,7 @@ try {
     && Math.abs(loginBox.y - gearBox.y) < 1 && Math.abs(loginBox.height - gearBox.height) < 1)
   assert.equal(await login.evaluate(button => getComputedStyle(button, '::after').content), '"登录"')
   const signInIcon = await login.locator('svg use').getAttribute('href')
-  assert.equal(signInIcon, '#dsw-icon-user-outline-medium')
+  assert.match(signInIcon, /^#dsw-icon-user-outline-(?:regular|medium)$/, 'a person glyph (DSH 0.3 draws -regular)')
   const hoverColors = () => login.evaluate(button => {
     const footer = button.closest('[class*="_footArea"]')
     return [footer, button, footer.querySelector('[data-fig-sidebar-settings]')]
@@ -84,8 +84,16 @@ try {
   await openMore()
   const labels = (await page.getByRole('menuitem').allInnerTexts()).map(text => text.split('\n')[0])
   assert.deepEqual(labels.slice(0, 3), ['设置', '主题外观', '界面语言'])
-  assert.ok(labels.includes('意见反馈'), labels.join(', '))
-  assert.ok(labels.includes('登录'), labels.join(', '))
+  // No Cowork connection here: 了解协作版 takes 意见反馈's place and opens figcloud.io in the system browser (user 2026-12-20).
+  assert.ok(!labels.includes('意见反馈'), labels.join(', '))
+  assert.equal(labels.indexOf('了解协作版'), labels.indexOf('登录') - 1, labels.join(', '))
+  await app.evaluate(({ shell }) => { shell.openExternal = async target => { globalThis.learnTeamOpened = target } })
+  await page.getByRole('menuitem', { name: '了解协作版' }).click()
+  await until(async () => await app.evaluate(() => globalThis.learnTeamOpened) === 'https://figcloud.io/',
+    { interval: 50, message: '了解协作版 did not open figcloud.io' })
+  assert.equal(await page.locator('[role="menu"]').count(), 0, '了解协作版 closes the menu')
+  console.log('PASS: 了解协作版 replaces 意见反馈 and opens figcloud.io')
+  await openMore()
 
   await page.getByRole('menuitem', { name: '主题外观' }).hover()
   assert.deepEqual(await page.getByRole('menuitemradio').allInnerTexts(), ['浅色', '深色', '跟随系统'])
@@ -140,10 +148,10 @@ try {
   assert.match(await seat.evaluate(node => getComputedStyle(node, '::before').backgroundColor), /^rgb\((65, 118, 230|122, 170, 255)\)$/)
   console.log('PASS: the personal model trigger shows the API key icon')
 
-  // The startup page keeps DSH's base colours; in the workbench Fig's skin sets light bg-base to #f5f6f7.
+  // The startup page and the workbench share the canvas fig-skin sets: #F5F7FA (light) and #121417 (dark).
   for (const [scheme, systemScheme, color, pageColor] of [
-    ['dark', 'light', 'rgb(21, 21, 23)', 'rgb(21, 21, 23)'],
-    ['light', 'dark', 'rgb(255, 255, 255)', 'rgb(245, 246, 247)']
+    ['dark', 'light', 'rgb(18, 20, 23)', 'rgb(18, 20, 23)'],
+    ['light', 'dark', 'rgb(245, 247, 250)', 'rgb(245, 247, 250)']
   ]) {
     await waitForSavedAppearance(scheme)
     await app.close()

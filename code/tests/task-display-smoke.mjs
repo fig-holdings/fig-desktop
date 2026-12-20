@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isolatedProfile, launchFig, workbenchPage, cleanUp } from '../scripts/isolated-fig.mjs'
+import { openSessionById } from './helpers/fig-smoke.mjs'
 const evidence = fileURLToPath(new URL('../../work/verification/task-display/', import.meta.url)); await mkdir(evidence, { recursive: true })
 const state = await isolatedProfile('task-display')
 await writeFile(join(state.dshHome, 'profiles/web/cordis.patch.yml'), JSON.stringify([{ id: 'workspace-controller', config: { documentsDirectory: state.documents } }, { insert: [{ id: 'handoff-probe', name: fileURLToPath(new URL('./fixtures/handoff-probe.mjs', import.meta.url)) }, { id: 'task-process-probe', name: fileURLToPath(new URL('./fixtures/task-process-probe.mjs', import.meta.url)) }] }]))
@@ -22,12 +23,12 @@ try {
   const advance = step => page.evaluate(async step => { const r = await (await fetch('/task-process-probe/advance', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(step) })).json(); if (r.error) throw new Error(JSON.stringify(r)); return r.value }, step)
   const item = await probe('parent', { workspacePath: state.documents, preset: 'workspace-write', title: 'Task display regression', route: { provider: 'synthetic-process', model: 'offline' } })
   await probe('followup', { id: item.id, text: 'Offline task display test' })
-  const group = page.locator(`[data-row-key="workspace:${item.workspaceId}"]`); await group.waitFor(); if (await group.getAttribute('aria-expanded') !== 'true') await group.click(); await page.locator(`[data-row-key="session:${item.id}"]`).click()
+  await openSessionById(page, item.id)
   const todos = [{ content: 'Inspect current implementation', status: 'completed' }, { content: 'Verify task and process display', status: 'in_progress' }, { content: 'Deliver verified result', status: 'pending' }]
   await advance({ name: 'todo_write', args: { todos } })
   await page.setViewportSize({ width: 1600, height: 1000 })
   await page.waitForTimeout(600)
-  if (!await page.locator('[data-fig-workbench]').isVisible()) await page.locator('[data-fig-workbench-button]').click()
+  if (!await page.locator('[data-fig-workbench]').isVisible()) await page.locator('[data-session-panel-toggle]:visible').first().click()
   const tasks = page.locator('[data-fig-workbench-tasks] [data-testid="todo-panel"]')
   await tasks.waitFor({ timeout: 10000 })
   console.log('NATIVE TASKS', await tasks.innerText())
@@ -56,7 +57,7 @@ try {
     await page.locator('[data-slot="sidebar"]').first().locator('[data-slot="settings.launcher"] button[data-signed-out]').click(); await page.getByRole('menuitem', { name: '主题外观', exact: true }).hover(); await page.getByRole('menuitemradio', { name: theme === 'dark' ? '深色' : '浅色', exact: true }).click()
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 1000 }); await page.waitForTimeout(350)
-      if (width === 390) await page.locator('[data-fig-workbench-button]').click()
+      if (width === 390) await page.locator('[data-session-panel-toggle]:visible').first().click()
       await tasks.waitFor()
       if (await tasks.locator('button').getAttribute('aria-expanded') === 'false') await tasks.locator('button').click()
       assert.equal(await tasks.locator('li').count(), 3)
@@ -72,7 +73,7 @@ try {
   checks.push({ questionVisibleWithoutOpeningNewProcess: true })
   await probe('stop', { id: item.id })
   await page.reload()
-  await page.locator('[data-fig-workbench-button]').waitFor()
+  await page.locator('[data-session-panel-toggle]:visible').first().waitFor()
   assert.equal(JSON.parse(await readFile(join(state.dshHome, 'fig/process-default.json'), 'utf8')).applied, true)
   checks.push({ reloadedPreferenceMarker: true })
   assert.deepEqual(errors, [])

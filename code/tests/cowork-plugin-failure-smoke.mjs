@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isolatedDevEnvironment } from '../scripts/dev-isolation.mjs'
 import { cleanUp, closeFig, isolatedProfile, launchFig, until, workbenchPage } from '../scripts/isolated-fig.mjs'
-import { openWorkbench } from './helpers/fig-smoke.mjs'
+import { dshEngines, openWorkbench } from './helpers/fig-smoke.mjs'
 
 // A Cowork business plugin that fails in DSH stops only itself (Fig Cowork NOTICE 2026-12-02, L4-8 B13; PRD 03 R07):
 // a real Fig desktop and the locked DSH, a loopback Cowork that signs base, tasks and rd (rd requires tasks) with its
@@ -34,7 +34,7 @@ async function publish(broken) {
     const staging = join(state.profile, 'archives', `${build}-${kind}`), root = join(staging, 'package')
     await mkdir(root, { recursive: true })
     const name = '@fig-cowork/' + kind, version = '0.2.0', layer = kind === 'base' ? 'base' : 'business'
-    await writeFile(join(root, 'package.json'), JSON.stringify({ name, version, type: 'module', exports: './index.js', engines: { dsh: '^0.2.2-rc.1' },
+    await writeFile(join(root, 'package.json'), JSON.stringify({ name, version, type: 'module', exports: './index.js', engines: { dsh: dshEngines() },
       dsh: { bundle: { patch: './bundle.patch.yml' } }, figCowork: { group: 'fig-cowork', layer, ...layer === 'business' ? { plugin: kind } : {},
         ...kind === 'rd' ? { requires: { '@fig-cowork/tasks': '^0.2.0' } } : {} } }))
     await writeFile(join(root, 'bundle.patch.yml'), JSON.stringify([{ insert: [{ id: 'fixture-cowork-' + kind, name }] }]))
@@ -72,7 +72,7 @@ const server = createServer(async (req, res) => {
     }
     if (req.url === '/api/desktop/v1/devices') {
       device = { id: deviceId, profile: JSON.parse(body).profile }
-      const home = join(state.profile, 'cowork', 'profiles', device.profile)
+      const home = join(state.profile, 'fig-cowork', 'profiles', device.profile)
       await mkdir(join(home, 'profiles/web'), { recursive: true })
       const model = id => ({ api: 'openai-responses', baseURL: 'http://127.0.0.1:1/v1', apiKeyEnv: 'COWORK_TEST_KEY', models: [{ id }] })
       await writeFile(join(home, 'profiles/web/cordis.patch.yml'), JSON.stringify([
@@ -111,8 +111,13 @@ async function step(name, broken, expected, expectedLoaded) {
   if (app) await closeFig(app)
   const from = reports.length
   app = await launchFig(state.env, { args: ['--use-mock-keychain'] })
-  page = await workbenchPage(app, 120_000)
-  await page.getByRole('button', { name: 'Cowork 账号' }).waitFor({ timeout: 60_000 })
+  // A failing base layer makes Fig suspend the group and start DSH again, which replaces the workbench page; with DSH 0.3
+  // loading page plugins later, the first page found can be that one. Take the next page when it closes.
+  for (let attempt = 0; ; attempt++) {
+    page = await workbenchPage(app, 120_000)
+    try { await page.getByRole('button', { name: 'Cowork 账号' }).waitFor({ timeout: 60_000 }); break }
+    catch (error) { if (!page.isClosed() || attempt >= 2) throw error }
+  }
   const matches = report => JSON.stringify(summary(report)) === JSON.stringify(expected)
   let last
   try {

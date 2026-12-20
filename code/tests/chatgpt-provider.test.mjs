@@ -137,8 +137,9 @@ test('sign-in keeps one installation id, stores the grant and then serves its to
   await session.signOut()
   assert.deepEqual(await session.status(), { signedIn: false, signingIn: false })
   void session.start()
-  await new Promise(resolve => setTimeout(resolve, 10))
-  assert.equal(oauth.calls.logins[1].deviceId, saved)
+  // Wait for the login itself, not a fixed delay: a loaded machine (packaging) can take longer than 10 ms.
+  for (let i = 0; i < 500 && !oauth.calls.logins[1]; i++) await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(oauth.calls.logins[1]?.deviceId, saved)
   session.cancel()
 })
 
@@ -261,7 +262,7 @@ async function accountCall(endpoint, services) {
   const req = Object.assign(Readable.from(['{}']), { url: '/fig-chatgpt/' + endpoint, method: 'POST' })
   let body
   const res = { writeHead() {}, end(text) { body = JSON.parse(text) } }
-  await accountRoute({ requestRejection: () => undefined }, req, res, services)
+  await accountRoute({ kind: 'page' }, req, res, services)
   return body
 }
 

@@ -1,9 +1,10 @@
 import { install, t } from './client-locale.js'
-import { filePathAtGlobal, openSettingsEvent } from '../shared/page-contract.ts'
+import { filePathAtGlobal, openSettingsEvent, openSettingsRequestGlobal } from '../shared/page-contract.ts'
 import { extendMoreMenu } from './client-more-menu.js'
-import { limitLanguageMenu } from './client-languages.js'
+import { followLoginLanguage, limitLanguageMenu } from './client-languages.js'
 import { remindOverlaps } from './client-plugin-overlaps.js'
-import { installSettingsGroups, settingsSections } from './client-settings.js'
+import { installGeneralRows, installSettingsGroups, keepSettingsOpen, settingsSections } from './client-settings.js'
+import { embedRequest, installEmbed } from './client-embed.js'
 import { customPluginsTab, installedHideCss } from './client-custom-plugins.js'
 import { teamPluginsCss, teamPluginsTab } from './client-team-plugins.js'
 import { extensionGroups, extensionPackageNames, extensionPluginsCss, extensionPluginsTab } from './client-extension-plugins.js'
@@ -12,9 +13,9 @@ import { installSidebarIcons } from './client-sidebar-icons.js'
 import { installRailToggle } from './client-rail-toggle.js'
 import { installProcessDefault } from './client-process.js'
 import { installPageNavigation } from './client-navigation.js'
+import { subagentHeader } from './client-subagents.js'
 import { installTeamModels } from './client-team-models.js'
 import { installEdition } from './client-edition.js'
-import { installTranscript } from './client-transcript.js'
 import { installScheduleNote, scheduleNoteCss } from './client-schedule-note.js'
 import { pageCss } from './client-page-css.js'
 import { captionlessCss } from './client-cloud-css.js'
@@ -25,6 +26,7 @@ import { applyPins, foldPlugins, lockRequired, profileComponents, profileStore, 
 import { installWorkspacePicker, workspacePickerSections } from './client-workspace-picker.js'
 import { installTeamFileActions, teamFileActions } from './client-team-files.js'
 import { teamSessions } from './client-team-sessions.js'
+import { sidebarNoticeCss, sidebarNoticeHost, sidebarNoticeSlot } from './client-sidebar-notice.js'
 
 // Fig's page shell over the DSH page, in both desktop editions and in Fig Cowork's cloud workbench. Everything here either fits DSH's internal structure to Fig's layout
 // (the page look in client-page-css.js, the settings dialog's section groups, the collapsed rail's toggle, one … menu in
@@ -82,9 +84,42 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'theme', 'locale', 'uiSession', 'layout', 'sessions', 'uiWorkspace', 'contextMenus'],
+      inject: ['slots', 'theme', 'locale', 'uiSession', 'uiSession.sessionStatus', 'layout', 'sessions', 'uiWorkspace', 'contextMenus'],
       apply(ctx) {
         install(ctx)
+        const Subagents = subagentHeader(ctx, react)
+        ctx.effect(() => ctx.slots.inject('conversation.session.panel.environment.row', () => ctx.slots.register({
+          name: 'conversation.session.panel.environment.row', id: 'fig-panel-clearance', order: 51
+        }, function PanelClearance({ presentation }) {
+          const marker = react.useRef(/** @type {HTMLElement | null} */ (null))
+          react.useLayoutEffect(() => {
+            const panel = marker.current?.closest('[data-session-panel="docked"]')
+            const region = panel?.closest('[data-conversation-session]')
+            if (!panel || !region) return
+            const measure = () => {
+              const card = region.querySelector('[data-composer-card]')
+              panel.toggleAttribute('data-fig-clear-composer', Boolean(card && card.getBoundingClientRect().right <= panel.getBoundingClientRect().left))
+            }
+            const observer = new ResizeObserver(measure)
+            observer.observe(region); observer.observe(panel)
+            const card = region.querySelector('[data-composer-card]')
+            if (card) observer.observe(card)
+            panel.addEventListener('animationend', measure)
+            measure()
+            return () => {
+              observer.disconnect(); panel.removeEventListener('animationend', measure)
+              panel.removeAttribute('data-fig-clear-composer')
+            }
+          }, [presentation])
+          return h('span', { hidden: true, ref: marker })
+        })))
+        // Right after 标准模式 (agent-preset, order -10), where DSH placed it before 0.3 moved it into the session panel.
+        ctx.effect(() => ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
+          name: 'conversation.session.header.actions', id: 'fig-subagents', order: 10
+        }, Subagents)))
+        // Framed by Fig on another of the user's Macs for one Session (multi-device sessions, phase 4).
+        const embed = embedRequest()
+        if (embed) installEmbed(ctx, react, embed)
         ctx.provide('figProfile', profile)
         ctx.provide('figWorkspacePicker', pickerSections)
         ctx.provide('figTeamFileActions', fileActions.service)
@@ -110,19 +145,25 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register(
           { name: 'sidebar.footer.action', id: 'fig-required-plugins', order: 90 }, RequiredNotice
         ))
+        // Other plugins' notices above the sidebar foot (client-sidebar-notice.js): a hidden footer action declares the list.
+        ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
+          name: 'sidebar.footer.action', id: 'fig-sidebar-notices', order: -1000,
+          children: { [sidebarNoticeSlot]: { kind: 'list', scope: 'root' } }
+        }, sidebarNoticeHost(react, loadModule('react-dom').createPortal, ctx)))
         ctx.effect(() => installBrand(ctx, profile))
         ctx.effect(() => installRailToggle())
         ctx.effect(() => installSidebarIcons())
         ctx.effect(() => installPageNavigation(ctx))
-        ctx.effect(() => installTranscript())
         ctx.effect(() => installScheduleNote(profile))
         ctx.effect(() => installProcessDefault(ctx))
         ctx.effect(() => installSettingsGroups(ctx, profile))
+        ctx.effect(() => installGeneralRows(ctx))
+        ctx.effect(() => keepSettingsOpen(ctx))
         // 运行环境 shows this Mac's folders, so the cloud workbench drops it once the Profile says `host: cloud`
         // (registered at once so the desktop keeps its timing; settings then open on DSH's first section).
         ctx.effect(() => {
           let remove = ctx.slots.inject('settings.section', () => ctx.slots.register({
-            name: 'settings.section', id: 'fig-runtime', order: -7, label: () => t('main.runtime')
+            name: 'settings.section', id: 'fig-runtime', order: 5, label: () => t('main.runtime')
           }, RuntimeSection))
           const drop = () => { remove?.(); remove = undefined }
           void profile.ready.then(value => { if (value?.host === 'cloud') drop() })
@@ -180,7 +221,7 @@ window.__ModuleLoader__.load({
         ctx.effect(() => {
           const style = document.createElement('style')
           style.dataset.figPageCss = ''
-          style.textContent = pageCss
+          style.textContent = pageCss + sidebarNoticeCss
           document.head.prepend(style)
           return () => style.remove()
         })
@@ -202,14 +243,17 @@ window.__ModuleLoader__.load({
         })
         ctx.effect(() => extendMoreMenu(ctx))
         ctx.effect(() => limitLanguageMenu(ctx))
+        ctx.effect(() => followLoginLanguage(ctx, profile))
         ctx.effect(() => remindOverlaps(ctx))
         ctx.effect(() => {
           globalThis[filePathAtGlobal] = filePathAt
           return () => { delete globalThis[filePathAtGlobal] }
         })
         ctx.effect(() => {
-          const open = () => openSettings(ctx)
+          const open = () => { delete globalThis[openSettingsRequestGlobal]; openSettings(ctx) }
           window.addEventListener(openSettingsEvent, open)
+          // A Settings… request from before this listener existed (page-contract.ts).
+          if (Date.now() - (globalThis[openSettingsRequestGlobal] ?? 0) < 10_000) open()
           return () => window.removeEventListener(openSettingsEvent, open)
         })
       }

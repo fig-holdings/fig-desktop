@@ -18,16 +18,8 @@ window.__ModuleLoader__.load({
         if (editionSource) {
           // The team account's identity and actions, which fig-skin's account menu reads.
           ctx.provide('figEditionSource', editionSource)
-          // DSH rc.5's Web preview notice is an onboarding list cell. Shadow just that cell in Fig Desktop,
-          // advancing the coordinator without storing an acknowledgement or touching the next step.
-          const react = loadModule('react')
-          ctx.slots.inject('settings.onboarding', () => ctx.slots.register(
-            { name: 'settings.onboarding', id: 'welcome-notice', order: -100, priority: -100 },
-            function SkipPreviewNotice({ complete }) {
-              react.useEffect(() => { complete() }, [complete])
-              return null
-            }
-          ))
+          // DSH's Web preview notice no longer shows: main starts ui-settings-general with it acknowledged
+          // (app/main/plugin-config.ts). A shadow step here, as before DSH 0.3, would close Settings when it appears.
         }
         // The Windows window keeps its native caption: fig-skin's cloud/Windows layout and desktop-brand's window mark
         // key on this host mark.

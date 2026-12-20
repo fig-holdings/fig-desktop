@@ -4,8 +4,13 @@ import { pageRpc } from '../shared/page-rpc.js'
 import { watchPage } from '../shared/page-observer.js'
 import { colors, icons, projectFor, sessionState, recentSessions } from './model.js'
 import { css } from './style.js'
+import { useRemoteSessions, useRemoteHosts, deviceSessionsView } from './client-devices.js'
+import { useOpenedRemote, remoteConversationView } from './client-remote.js'
+import { devicesSection, installDevicesSettings } from './client-device-settings.js'
+import { settingsActions } from '../shared/dsh-internals.js'
+import { devicesSettingsSection } from '../shared/page-contract.ts'
 
-// Compatibility adapter for DSH 0.2.2-rc.5 only: data-row-key + first cell and
+// Compatibility adapter for DSH 0.3.0-rc.2 only: data-row-key + first cell and
 // rail/search module-class fragments. Never replace the official browser or its actions.
 const rpc = pageRpc('/fig-project-navigation')
 async function call(endpoint, payload = {}) {
@@ -18,6 +23,18 @@ const labelState = state => state === 'running' ? t('main.running') : state === 
 const untitled = () => t('main.untitledSession')
 const message = error => error instanceof Error ? error.message : String(error)
 const focusLater = element => requestAnimationFrame(() => element instanceof HTMLElement && element.focus())
+
+/** fig-skin's figProfile, which may arrive after this plugin or leave: a store over whichever is attached. */
+function profileHolder() {
+  let service, stop = () => {}
+  const listeners = new Set()
+  const publish = () => { for (const listener of listeners) listener() }
+  return {
+    attach(next) { stop(); service = next; stop = next?.subscribe(publish) ?? (() => {}); publish() },
+    getSnapshot: () => service?.getSnapshot(),
+    subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener) } }
+  }
+}
 
 /**
  * Finds the sidebar rows (project and session) and the collapsed rail beside the search button, and gives each a host
@@ -51,7 +68,7 @@ function useSidebarHosts(useState, useEffect) {
       setRail(previous => previous === railHost ? previous : railHost)
       setTargets(previous => previous.length === next.length && previous.every((item, i) => item.host === next[i].host && item.id === next[i].id) ? previous : next)
     }
-    const ours = record => record.target instanceof Element && record.target.closest('[data-fig-nav-host],[data-fig-nav-rail-host],.fig-nav-overlay,.fig-nav-popover')
+    const ours = record => record.target instanceof Element && record.target.closest('[data-fig-nav-host],[data-fig-nav-rail-host],[data-fig-device-host],.fig-nav-overlay,.fig-nav-popover')
     const observer = new MutationObserver(records => {
       if (records.every(ours)) return
       if (!frame) frame = requestAnimationFrame(scan)
@@ -87,6 +104,9 @@ window.__ModuleLoader__.load({
     const Icon = ({ name }) => h('svg', { width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
       h('path', { d: icons[name] ?? icons.folder }))
     const Dot = ({ state }) => h('span', { className: 'fig-nav-dot', 'data-state': state, 'aria-hidden': true })
+    const { RemoteSessions } = deviceSessionsView(react, createPortal)
+    const { RemoteConversation } = remoteConversationView(react, createPortal)
+    const { DevicesSection } = devicesSection(react)
 
     /** The project's icon on its row; a session row's project-colored status dot. */
     function RowMarks({ targets, appearances, view }) {
@@ -145,7 +165,7 @@ window.__ModuleLoader__.load({
       document.body)
     }
 
-    /** DSH 0.2.2-rc.5 exposes no title-prefix slot; keep this adapter local and removable. */
+    /** DSH 0.3.0-rc.2 exposes no title-prefix slot; keep this adapter local and removable. */
     function HeaderProject({ workspaces, appearances }) {
       const [hosts, setHosts] = useState(/** @type {{id:string,host:HTMLElement}[]} */ ([]))
       useEffect(() => {
@@ -273,7 +293,7 @@ window.__ModuleLoader__.load({
       }, [targets, appearances, list, workspaces, statuses])
     }
 
-    function Controller({ ctx, subscribeEditor }) {
+    function Controller({ ctx, subscribeEditor, profile }) {
       const list = useSource(ctx.sessions.list), workspaces = useSource(ctx.workspaces.list), statuses = useSource(ctx.uiSession.sessionStatus)
       const { targets, rail } = useSidebarHosts(useState, useEffect)
       const looks = useAppearances(), { appearances } = looks
@@ -284,6 +304,19 @@ window.__ModuleLoader__.load({
       const recent = recentSessions(list, workspaces)
       useEffect(() => { setTip(null); if (!rail) setMenu(null) }, [rail])
       useRowCells(targets, appearances, view, { list, workspaces, statuses })
+      // Multi-device sessions are the personal Profile's only, as the 设备 settings section (client-device-settings.js): none
+      // until the Profile is read, and none in a team or cloud Profile.
+      const state = useSource(profile)
+      const personal = !!state && state.edition !== 'team' && state.host !== 'cloud'
+      const devices = useRemoteSessions(useState, useEffect)
+      const remote = personal ? devices : null
+      const [openedRemote, openRemote] = useOpenedRemote(useState, useEffect)
+      // This page's light or dark theme, which an opened device Session follows (client-remote.js).
+      /** @returns {'light' | 'dark'} */
+      const scheme = () => ctx.theme.getTheme().active.colorScheme === 'dark' ? 'dark' : 'light'
+      const [theme, setTheme] = useState(scheme)
+      useEffect(() => ctx.on('theme/change', () => setTheme(scheme())), [])
+      const remoteHosts = useRemoteHosts(useState, useEffect, remote ? [...new Set(remote.groups.flatMap(group => group.workspaceId ? [group.workspaceId] : []))].sort() : [])
 
       function open(session) {
         setMenu(null); setTip(null)
@@ -302,11 +335,14 @@ window.__ModuleLoader__.load({
             'aria-haspopup': 'menu', 'aria-expanded': !!menu, onClick: toggleMenu }, '···')), rail),
         tip && createPortal(h('div', { role: 'tooltip', className: 'fig-nav-popover fig-nav-tooltip', style: { left: tip.left, top: tip.top } }, tip.value), document.body),
         menu && h(RecentMenu, { position: menu, sessions: recent.slice(5, 10), view, open, menuRef, close: refocus => { setMenu(null); if (refocus) moreRef.current?.focus() } }),
-        editing && h(AppearanceDialog, editing))
+        editing && h(AppearanceDialog, editing),
+        remote && h(RemoteSessions, { view: remote, hosts: remoteHosts, opened: openedRemote, open: openRemote }),
+        remote && openedRemote && h(RemoteConversation, { key: openedRemote.device + openedRemote.session, target: openedRemote, view: remote,
+          openDevices: () => settingsActions(ctx)?.openSection(devicesSettingsSection), theme }))
     }
 
     return {
-      inject: ['slots', 'sessions', 'workspaces', 'uiSession', 'uiWorkspace', 'contextMenus', 'locale'],
+      inject: ['slots', 'sessions', 'workspaces', 'uiSession', 'uiSession.sessionStatus', 'uiWorkspace', 'contextMenus', 'locale', 'theme'],
       apply(ctx) {
         install(ctx)
         const listeners = new Set()
@@ -315,7 +351,13 @@ window.__ModuleLoader__.load({
         ctx.effect(() => ctx.contextMenus.register({ id: 'fig-project-appearance', target: 'workspace', order: 90,
           resolve: target => [{ id: 'appearance', label: t('main.iconAndColorMenu'), icon: appearanceIcon, run: () => listeners.forEach(listener => listener(target)) }] }))
         const subscribeEditor = listener => { listeners.add(listener); return () => listeners.delete(listener) }
-        ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({ name: 'sidebar.footer.action', id: 'fig-project-navigation', order: 150 }, () => h(Controller, { ctx, subscribeEditor })))
+        const profile = profileHolder()
+        ctx.inject(['figProfile'], scope => {
+          profile.attach(scope.figProfile); scope.effect(() => () => profile.attach(undefined))
+          // 设置 › 设备 (multi-device sessions plan, phase 2), with the sidebar's device Sessions in this plugin.
+          scope.effect(() => installDevicesSettings(ctx, scope.figProfile, DevicesSection))
+        })
+        ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({ name: 'sidebar.footer.action', id: 'fig-project-navigation', order: 150 }, () => h(Controller, { ctx, subscribeEditor, profile })))
       }
     }
   }

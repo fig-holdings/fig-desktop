@@ -12,7 +12,16 @@ import { watchPage } from '../shared/page-observer.js'
 // any pointerdown outside it. Covered by tests/more-menu-smoke.mjs.
 const accountTrigger = '[data-slot="sidebar"] [data-slot="settings.launcher"] button[data-signed-out]'
 const moreIcon = '#dsw-icon-ellipsis-outline-medium'
-const signInIcon = '#dsw-icon-user-outline-medium'
+const signInIcon = '#dsw-icon-user-outline-regular'
+/**
+ * Whether a glyph's href is DSH's `name` icon in either weight: DSH 0.3 draws the account menu's rows in `-regular` but
+ * the sidebar's More button in `-medium`, and both are found by these glyphs (code review 16: not a 0.2 leftover).
+ * @param {string | null | undefined} href @param {string} name
+ */
+const glyphIs = (href, name) => typeof href === 'string' && new RegExp(`^#dsw-icon-${name}-(?:regular|medium)$`).test(href)
+
+/** Where 了解协作版 goes: Fig Cowork's main site, opened in the system browser (user 2026-12-20). */
+export const teamSiteUrl = 'https://figcloud.io/'
 
 /** @type {{ label: () => string, run: () => void } | undefined} */
 let teamEntry
@@ -39,7 +48,7 @@ function signInTrigger(ctx) {
       if (trigger.getAttribute('data-fig-sign-in') !== label) trigger.setAttribute('data-fig-sign-in', label)
       if (trigger.getAttribute('aria-label') !== label) trigger.setAttribute('aria-label', label)
       const icon = trigger.querySelector(':scope > svg > use')
-      if (icon?.getAttribute('href') === moreIcon) icon.setAttribute('href', signInIcon)
+      if (icon && glyphIs(icon.getAttribute('href'), 'ellipsis-outline')) icon.setAttribute('href', signInIcon)
     } else {
       restoreAccountLabel(trigger)
     }
@@ -157,23 +166,31 @@ function preferenceRows(ctx) {
     if (menu.dataset.figMore !== undefined) return
     const settings = menu.querySelector('button[role="menuitem"]')
     const glyph = settings?.querySelector('svg use')?.getAttribute('href')
-    if (!settings || glyph !== '#dsw-icon-settings-outline-medium' ||
+    if (!settings || !glyphIs(glyph, 'settings-outline') ||
       settings.parentElement?.parentElement?.firstElementChild !== settings.parentElement) return
     menu.dataset.figMore = ''
     const separator = document.createElement('div')
     separator.setAttribute('role', 'separator')
     separator.style.cssText = 'height:.5px;margin:4px 10px;background:var(--dsw-alias-border-l3)'
     settings.parentElement.after(...groups().map(group => row(settings, group, menu)), separator)
+    // DSH's rows are found by their own glyphs (paper plane: contact; person: sign-in, shown only while signed out).
+    const ownRows = () => [...menu.querySelectorAll('button[role="menuitem"]:not([data-fig-more], [data-fig-team])')]
+    const feedback = ownRows().find(item => glyphIs(item.querySelector('svg use')?.getAttribute('href'), 'paper-plane-outline'))
     if (teamEntry) {
       separator.after(teamRow(settings, teamEntry))
       // Same build, user 2026-12-02: no 意见反馈 here, and DSH's DeepSeek 登录 reads 登录个人版 beside 登录协作版.
-      // Rows are found by DSH's own glyphs (paper plane: contact; person: sign-in, shown only while signed out).
-      for (const item of menu.querySelectorAll('button[role="menuitem"]:not([data-fig-more], [data-fig-team])')) {
-        const glyph = item.querySelector('svg use')?.getAttribute('href')
-        if (glyph === '#dsw-icon-paper-plane-outline-medium') /** @type {HTMLElement} */ (item.parentElement).style.display = 'none'
-        else if (glyph === signInIcon && item.children[1]) item.children[1].textContent = t('more-menu.signInPersonal')
+      for (const item of ownRows()) {
+        if (glyphIs(item.querySelector('svg use')?.getAttribute('href'), 'user-outline') && item.children[1]) item.children[1].textContent = t('more-menu.signInPersonal')
       }
+    } else if (feedback) {
+      // A build without Cowork (the open-source personal edition, NOTICE 2026-12-02): 了解协作版 takes 意见反馈's place
+      // and opens Fig Cowork's main site in the system browser (user 2026-12-20; DSH's window-open handler sends it there).
+      feedback.parentElement.after(teamRow(settings, {
+        label: () => t('more-menu.learnTeam'),
+        run: () => { window.open(teamSiteUrl, '_blank', 'noopener,noreferrer') }
+      }))
     }
+    if (feedback) /** @type {HTMLElement} */ (feedback.parentElement).style.display = 'none'
     // Other rows close the flyout, as a submenu would.
     for (const other of menu.querySelectorAll('button[role="menuitem"]:not([data-fig-more])')) other.addEventListener('mouseenter', closeFlyout)
   }

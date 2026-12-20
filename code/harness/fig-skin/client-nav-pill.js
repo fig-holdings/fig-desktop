@@ -1,7 +1,7 @@
 import { watchPage } from '../shared/page-observer.js'
 
 // Team Profiles only: the sidebar's current item
-// is drawn by one pill that slides from the old item to the new one, like Cowork's admin and ops consoles. DSH 0.2.2-rc.5
+// is drawn by one pill that slides from the old item to the new one, like Cowork's admin and ops consoles. DSH 0.3.0-rc.2
 // paints the current entry itself (`._panelEntryActive`); with the pill shown that fill is cleared, so only the pill
 // moves. 240ms, cubic-bezier(.22, 1, .36, 1), transform only (the size is set at once). Hidden while no entry is current
 // (new or opened conversation); appearing from hidden, a resize or reduced motion place it without playing. Workspace

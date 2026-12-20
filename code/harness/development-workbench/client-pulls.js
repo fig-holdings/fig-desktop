@@ -1,8 +1,8 @@
 import { t } from './client-locale.js'
-import { AUTOFIX_LIMIT, fixKinds, mergeReady } from './actions.js'
-import { activeCheck, ciSummary, failedCheck, pollDelay } from './ci.js'
+import { AUTOFIX_LIMIT, fixKinds, mergeCandidate } from './actions.js'
+import { activeCheck, checkCoverage, ciSummary, failedCheck, pollDelay } from './ci.js'
 import { fixLabels } from './client-dialogs.js'
-import { colors, ellipsis, heading, mono, muted, section } from './client-theme.js'
+import { colors, ellipsis, mono, muted } from './client-theme.js'
 import { elapsed } from './client-ui.js'
 
 // 合并请求 on the card, and the parts PR 详情 shares: compact rows with their ⋯ menu, CI checks, review state and
@@ -21,13 +21,18 @@ export function pullHint(pull) {
   if (pull.closed === 'closed') return t('pulls.hint.closed')
   const kinds = fixKinds(pull)
   if (kinds.length) return kinds.map(kind => t(`pulls.hint.${kind}`)).join(t('shared.listSeparator'))
+  if (pull.checks?.some(c => c.state === 'unknown')) return t('platform.unknown')
   if ((pull.checks ?? []).some(activeCheck)) return t('pulls.hint.checksRunning')
+  if (pull.checks?.some(c => c.state === 'cancelled')) return t('platform.cancelled')
   if (pull.draft) return t('pulls.hint.draft')
-  return ''
+  const coverage = checkCoverage(pull)
+  return coverage === 'complete' ? '' : t(`platform.${coverage}`)
 }
 
-/** A pull request's icon color: merged purple, closed or draft grey, open green. @param {any} pull */
-export const pullTone = pull => pull.closed === 'merged' ? colors.merged : pull.closed || pull.draft ? colors.secondary : colors.added
+/** A pull request's icon color: merged purple, closed red, draft grey, open green. @param {any} pull */
+export const pullTone = pull => pull.closed === 'merged' ? colors.merged : pull.closed ? colors.deleted : pull.draft ? colors.secondary : colors.added
+/** The icon that goes with {@link pullTone}, in the list and in PR 详情 alike. @param {any} pull */
+export const pullIcon = pull => pull.closed === 'merged' ? 'merge' : pull.closed ? 'closed' : pull.draft ? 'draft' : 'pull'
 
 /** Whether an element is really on screen: laid out with a size, and not hidden by display or visibility. @param {HTMLElement} element */
 const shown = element => {
@@ -46,6 +51,7 @@ const problems = {
   'not-github': () => t('pulls.thisRepositoryHasNoGithub'),
   'no-gh': () => t('pulls.installAndSignInTo'),
   'not-repository': () => t('pulls.thisFolderIsNotA'),
+  'extension-unavailable': () => t('pulls.extensionUnavailable'),
   failed: () => t('pulls.couldNotReadPullRequests')
 }
 const ciLabels = () => ({ running: t('pulls.running'), queued: t('pulls.queued'), passed: t('pulls.passed'), failed: t('pulls.failed'),
@@ -53,6 +59,7 @@ const ciLabels = () => ({ running: t('pulls.running'), queued: t('pulls.queued')
   'action-required': t('pulls.actionRequired'), stale: t('pulls.stale'), unknown: t('pulls.unknown') })
 const autofixLabels = () => ({
   watching: t('pulls.autoFixOn'), sent: t('pulls.autoFixOn'),
+  disconnected: t('pulls.disconnected'), unavailable: t('pulls.unavailable'),
   waiting: t('pulls.autoFixWaitingForThe'),
   'off-branch': t('pulls.autoFixTheSessionIs'),
   limit: t('pulls.autoFixStoppedAfter', { AUTOFIX_LIMIT }),
@@ -62,7 +69,7 @@ const autofixLabels = () => ({
 /** @param {any} wb - the workbench's shared parts (client-workbench.js) */
 export function pullsKit(wb) {
   const { h, Icon, store } = wb
-  const { useEffect, useRef, useState, useSyncExternalStore } = wb.react
+  const { useEffect, useMemo, useRef, useState, useSyncExternalStore } = wb.react
   const { useDismiss, MenuList, chevron, Fold } = wb.ui
 
   function CheckIcon({ check }) {
@@ -81,7 +88,9 @@ export function pullsKit(wb) {
       const timer = setInterval(() => { if (!document.hidden) setNow(Date.now()) }, 1000)
       return () => clearInterval(timer)
     }, [expanded, checks])
-    if (!checks.length) return h('div', { style: { ...muted, paddingLeft: 22 } }, t('pulls.noChecksReturnedYet'))
+    const coverage = checkCoverage(pull)
+    if (!checks.length) return h('div', { 'data-fig-coverage': coverage, style: muted }, t(`platform.${coverage}`))
+    const labels = ciLabels()
     const ci = ciSummary(checks)
     return h('div', { 'data-fig-ci': '', style: { paddingLeft: 22 } },
       h('button', { className: 'fig-wb-row', type: 'button', 'aria-expanded': expanded, 'data-fig-ci-toggle': pull.number,
@@ -96,8 +105,8 @@ export function pullsKit(wb) {
           return h(check.url ? 'a' : 'div', { key: i, href: check.url, target: check.url ? '_blank' : undefined, rel: check.url ? 'noreferrer' : undefined,
             className: 'fig-wb-row', style: { fontSize: 12 }, title: check.name, 'data-fig-ci-state': check.state },
           h(CheckIcon, { check }), h('span', { style: { ...ellipsis, flex: 1 } }, check.name),
-          h('span', { style: { ...muted, whiteSpace: 'nowrap' } }, ciLabels()[check.state], duration ? ' · ' + duration : ''))
-        }), h('div', { style: muted }, t('pulls.checksReturnedByThePlatform'))))
+          h('span', { style: { ...muted, whiteSpace: 'nowrap' } }, labels[check.state], duration ? ' · ' + duration : ''))
+        }), h('div', { 'data-fig-coverage': coverage, style: muted }, t(`platform.${coverage}`))))
   }
 
   /**
@@ -107,7 +116,7 @@ export function pullsKit(wb) {
    * @returns {{ key: string, icon: string, label: string, disabled?: string, run: () => void }[]}
    */
   function pullItems(sessionId, pull, { own, running, sameRepo, request }) {
-    if (request) return [{ key: 'review-in-fig', icon: 'compare', label: t('pulls.reviewInFig'), run: () => store.openDiff(sessionId, 'pull', pull.url) }]
+    if (request || pull.platform === 'gitlab') return [{ key: 'review-in-fig', icon: 'compare', label: t(pull.projectId ? 'platform.readDiff' : 'pulls.reviewInFig'), run: () => store.openDiff(sessionId, 'pull', pull.url, pull.projectId) }]
     if (!own || pull.open === false) return []
     const external = pull.source === 'extension'
     const policy = pull.policy
@@ -119,44 +128,57 @@ export function pullsKit(wb) {
     return [
       ...kinds.map(kind => ({ key: 'fix-' + kind, icon: 'agent', label: fixLabels()[kind], run: () => store.openAction(sessionId, 'fix', { pull, kind }),
         disabled: busy || (offBranch ? t('pulls.theSessionIsNotOn', { branch: pull.branch }) : '') })),
-      ...(allowed('merge') && mergeReady(pull).ok ? [{ key: 'merge', icon: 'merge', label: t('pulls.merge'), run: () => store.openAction(sessionId, 'merge', { pull }), disabled: busy }] : []),
+      ...(!external && mergeCandidate(pull).ok ? [{ key: 'merge', icon: 'merge', label: t('platform.verify'), run: () => store.openAction(sessionId, 'merge', { pull }), disabled: busy }] : []),
       ...(offBranch && sameRepo && allowed('pull-worktree') ? [{ key: 'worktree', icon: 'branch', label: t('pulls.handleInAWorktree'), run: () => store.openAction(sessionId, 'pull-worktree', { pull, kinds }) }] : []),
       ...(policy?.actions ?? []).map(action => ({ key: `extension-${action.id}`, icon: 'pull', label: action.label, run: () => store.openAction(sessionId, 'extension', { action }) })),
-      ...(allowed('autofix') && (kinds.length > 0 || auto || pull.checks?.some(activeCheck)) ? [{ key: 'autofix', icon: 'auto', label: auto ? t('pulls.turnOffAutoFix') : t('pulls.autoFix'),
-        run: () => store.openAction(sessionId, 'autofix', { pull, on: !auto }) }] : [])
+      ...(allowed('autofix') && (kinds.length > 0 || auto || pull.checks?.some(activeCheck)) ? [{ key: 'autofix', icon: 'auto', label: auto && !auto.stopped ? t('pulls.turnOffAutoFix') : t('pulls.autoFix'),
+        run: () => store.openAction(sessionId, 'autofix', { pull, on: !auto || auto.stopped }) }] : [])
     ]
   }
 
   /**
    * One pull request in two lines, as Claude lists changes: title; "repo #n" with a short phrase only when it matters.
-   * The icon's color is its state, a red dot marks one that needs handling. A click opens PR 详情 (a review request
+   * The icon and color show state, the trailing label reports failures. A click opens PR 详情 (a review request
    * opens its diff for review); actions sit in ⋯.
-   * @param {{ sessionId: string, pull: any, own?: boolean, repo?: string, running?: boolean, request?: boolean }} props
+   * @param {{ sessionId: string, pull: any, own?: boolean, repo?: string, running?: boolean, request?: boolean, readOnly?: boolean, pin?: Function, pinned?: boolean }} props
    */
-  function CompactPull({ sessionId, pull, own, repo, running, request }) {
+  function CompactPull({ sessionId, pull, own, repo, running, request, readOnly, pin, pinned }) {
     const [menu, setMenu] = useState(false)
     const holder = useRef(/** @type {HTMLElement | null} */ (null))
     useDismiss(menu, () => setMenu(false), holder)
     const repoName = String(request ? pull.repo : pull.repo || repo || '').split('/').pop()
     const attention = !request && pull.open !== false && fixKinds(pull).length > 0
     const hint = request ? '@' + pull.author + (pull.draft ? t('pulls.draftSuffix') : '') : pullHint(pull)
+    const mr = pull.platform === 'gitlab'
+    const relation = pinned ? t('platform.pinned') : request || pull.open === false ? '' : pull.current ? t('platform.current') : own ? t(pull.linked ? 'platform.linked' : 'platform.mentioned') : ''
     /** @type {{ key: string, icon: string, label: string, disabled?: string, run: () => void }[]} */
-    const items = [...pullItems(sessionId, pull, { own, running, sameRepo: !repo || pull.repo === repo.toLowerCase(), request }),
-      ...(request ? [] : [{ key: 'detail', icon: 'output', label: t('pulls.details'), run: () => store.openPullDetail(sessionId, pull.url) }]),
-      { key: 'github', icon: 'open', label: t('pulls.openOnGithub'), run: () => window.open(pull.url, '_blank', 'noopener') }]
-    return h('div', { ref: holder, 'data-fig-workbench-pull-row': pull.url, ...(request ? { 'data-fig-review-request': pull.url } : {}), style: { position: 'relative', display: 'flex', alignItems: 'flex-start' } },
-      h('button', { type: 'button', className: 'fig-wb-row', 'data-fig-workbench-pull': pull.number, title: pull.title, style: { alignItems: 'flex-start', flex: 1, minWidth: 0, width: 'auto', marginRight: 0 },
-        onClick: () => request ? store.openDiff(sessionId, 'pull', pull.url) : store.openPullDetail(sessionId, pull.url) },
-      h('span', { style: { position: 'relative', paddingTop: 3, flex: 'none' } }, h(Icon, { name: pull.closed === 'merged' ? 'merge' : 'pull', color: request ? colors.secondary : pullTone(pull) }),
-        attention && h('span', { 'data-fig-pull-attention': '', 'aria-label': t('pulls.needsAttention'), style: { position: 'absolute', top: 1, right: -3, width: 7, height: 7, borderRadius: 4,
-          background: colors.deleted, boxShadow: '0 0 0 1.5px ' + colors.card } })),
-      h('span', { style: { display: 'flex', flexDirection: 'column', minWidth: 0, flex: 1 } },
-        h('span', { style: ellipsis }, pull.title),
-        h('span', { style: { ...muted, ...ellipsis } }, `${repoName} #${pull.number}` + (hint ? ' · ' + hint : '') + (pull.policy?.merge?.label ? ' · ' + pull.policy.merge.label : '') + (pull.autofix ? t('pulls.autoFixSuffix') : '')))),
+    const items = [...(readOnly ? [] : pullItems(sessionId, pull, { own, running, sameRepo: pull.repo === repo && pull.headRepository === repo, request })),
+      ...(pin ? [{ key: 'pin', icon: 'pull', label: t(pinned ? 'platform.unpin' : 'platform.pin'), run: () => pin(pull) }] : []),
+      ...(request || readOnly ? [] : [{ key: 'detail', icon: 'output', label: t('pulls.details'), run: () => store.openPullDetail(sessionId, pull.url, pull.projectId) }]),
+      { key: 'github', icon: 'open', label: t(mr ? 'platform.openGitlab' : 'pulls.openOnGithub'), run: () => window.open(pull.url, '_blank', 'noopener') }]
+    const icon = pullIcon(pull)
+    const failures = !pull.closed && pull.checks?.filter(failedCheck).length
+    const passed = !pull.closed && checkCoverage(pull) === 'complete' && pull.checks.every(c => c.state === 'passed')
+    const badge = failures ? t('panel.failed', { count: failures }) : attention || request || pull.checks?.some(activeCheck) ? hint : ''
+    const auto = pull.autofix && !pull.autofix.stopped && t('pulls.autoFixOn')
+    const title = [pull.title, hint, relation, pull.policy?.merge?.label, auto].filter(Boolean).join(' · ')
+    const open = () => readOnly ? window.open(pull.url, '_blank', 'noopener') : request ? store.openDiff(sessionId, 'pull', pull.url, pull.projectId) : store.openPullDetail(sessionId, pull.url, pull.projectId)
+    return h('div', { ref: holder, 'data-fig-workbench-pull-row': pull.url, ...(request ? { 'data-fig-review-request': pull.url } : {}) },
+      h('button', { type: 'button', className: 'fig-wb-row', 'data-fig-workbench-pull': pull.number, title, 'aria-label': `${repoName} ${mr ? '!' : '#'}${pull.number} · ${title}`, onClick: open },
+        h(Icon, { name: icon, color: pullTone(pull), size: 16, style: { marginTop: 2 } }),
+        h('span', { className: 'fig-wb-pull-text' },
+          h('span', { style: { ...ellipsis, paddingRight: 26 } }, pull.title),
+          h('span', { className: 'fig-wb-pull-meta', title: pull.url },
+            h('span', { style: ellipsis }, repoName), h('span', null, `${mr ? '!' : '#'}${pull.number}`),
+            pull.added != null && h(wb.ui.Counts, { value: pull, compact: true }),
+            auto && h('span', { style: ellipsis }, auto),
+            pinned && h('span', { style: ellipsis }, relation),
+            badge && h('span', { 'data-fig-pull-attention': attention ? '' : undefined, style: { ...ellipsis, marginLeft: 'auto', color: attention ? colors.deleted : colors.secondary } }, badge),
+            passed && !badge && h('span', { className: 'fig-wb-pass', 'aria-label': t('pulls.checksPassed'), role: 'img' })))),
       h('button', { type: 'button', className: 'fig-wb-link', 'aria-label': t('pulls.more'), 'aria-haspopup': 'menu', 'aria-expanded': menu, 'data-fig-pull-menu': pull.number,
-        style: { flex: 'none', marginTop: 2 }, onClick: () => setMenu(!menu) }, '⋯'),
+        onClick: () => setMenu(!menu) }, '⋯'),
       menu && h(MenuList, { attributes: { 'data-fig-pull-menu-list': pull.number }, style: { right: 0, minWidth: 180 }, close: () => setMenu(false),
-        items: items.map(item => ({ ...item, title: item.disabled || undefined,
+        items: items.map(item => ({ ...item, title: item.disabled || (item.key === 'pin' ? t('platform.pinHint') : undefined),
           attributes: { [item.key === 'review-in-fig' ? 'data-fig-review-in-fig' : `data-fig-pull-${item.key}`]: item.key === 'review-in-fig' ? pull.url : pull.number } })) }))
   }
 
@@ -174,7 +196,7 @@ export function pullsKit(wb) {
     if (!parts.length && !count) return null
     const blocked = running ? t('pulls.theSessionIsRunning')
       : !pull.current ? t('pulls.theSessionIsNotOnHint', { branch: pull.branch }) : ''
-    const agent = (key, label, threads) => h('button', { key, type: 'button', className: 'fig-wb-link', disabled: Boolean(blocked), title: blocked || undefined,
+    const agent = (key, label, threads) => pull.source === 'extension' && !pull.policy?.allowed.includes('fix') ? null : h('button', { key, type: 'button', className: 'fig-wb-link', disabled: Boolean(blocked), title: blocked || undefined,
       'data-fig-thread-agent': key, style: { display: 'inline-flex', alignItems: 'center', gap: 4, padding: '2px 6px' },
       onClick: () => store.openAction(sessionId, 'threads', { pull, threads }) }, h(Icon, { name: 'agent', size: 12 }), label)
     return h('div', { 'data-fig-pull-review': pull.number, style: { paddingLeft: 22, display: 'flex', flexDirection: 'column', gap: 2 } },
@@ -189,7 +211,7 @@ export function pullsKit(wb) {
             h('a', { href: thread.url, target: '_blank', rel: 'noreferrer', title: thread.path, style: { ...ellipsis, flex: 1, color: colors.primary,
               fontFamily: mono, textDecoration: 'none' } }, thread.path + (thread.line ? ':' + thread.line : '')),
             thread.outdated && h('span', { style: muted }, t('pulls.outdated')),
-            h('span', { style: { ...muted, flex: 'none' } }, '@' + thread.author)),
+            thread.author && h('span', { style: { ...muted, ...ellipsis, maxWidth: '45%' } }, '@' + thread.author)),
           h('div', { style: { color: colors.secondary, display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden', overflowWrap: 'anywhere' } }, thread.body),
           h('div', null, agent(thread.id, t('pulls.askTheAgent'), [thread])))),
         count > 1 && h('div', null, agent('all', t('pulls.addressAll', { count }), 'all')),
@@ -207,7 +229,7 @@ export function pullsKit(wb) {
         style: { display: 'inline-flex', alignItems: 'center', gap: 4, padding: '2px 6px' } }, h(Icon, { name: item.icon, size: 12 }), item.label)),
       pull.policy?.merge?.label && h('span', { role: 'status', style: { ...muted, flexBasis: '100%' } }, pull.policy.merge.label),
       auto && h('span', { 'data-fig-pull-autofix-status': auto.status, style: { ...muted, flexBasis: '100%', paddingLeft: 6 } },
-        (autofixLabels()[auto.status] ?? autofixLabels().watching) + (auto.attempts ? t('pulls.sent', { attempts: auto.attempts }) : '')))
+        (autofixLabels()[auto.status] ?? autofixLabels().watching) + (auto.attempts ? t('pulls.sent', { attempts: auto.attempts }) : '') + t('pulls.watchScope')))
   }
 
   /**
@@ -238,38 +260,102 @@ export function pullsKit(wb) {
     }, [sessionId, entry])
   }
 
-  /** 合并请求: this Session's pull requests, the user's other ones and review requests (both folded), polled while shown. */
+  function Related({ rows, render }) {
+    const [all, toggle] = useState(false)
+    return h(wb.react.Fragment, null, (all ? rows : rows.slice(0, SHOWN_ROWS)).map(render),
+      rows.length > SHOWN_ROWS && h('button', { type: 'button', className: 'fig-wb-link', 'aria-expanded': all,
+        onClick: () => toggle(!all) }, t(all ? 'card.showFewer' : 'panel.more')))
+  }
+
+  /**
+   * Related first (five shown), then 待我评审 and the other ones each folded: one layout for the Session's own repository
+   * and for its checkouts. `render(pull, group)`; group is related, requests or other.
+   */
+  function PullGroups({ related, requests, other, otherLabel, render }) {
+    const [expanded, setExpanded] = useState(() => new Set())
+    const fold = (name, label, rows, group) => {
+      if (!rows.length) return null
+      const open = expanded.has(name)
+      const onToggle = () => { const next = new Set(expanded); if (open) next.delete(name); else next.add(name); setExpanded(next) }
+      return [h(Fold, { key: name, name, open, onToggle, label, count: rows.length }), ...(open ? rows.map(p => render(p, group)) : [])]
+    }
+    return [h(Related, { key: 'related', rows: related, render: p => render(p, 'related') }),
+      fold('requests-toggle', t('pulls.waitingForMyReviewHere'), requests, 'requests'), fold('other-pulls', otherLabel, other, 'other')]
+  }
+
+  function CheckoutPulls({ sessionId, rows }) {
+    const { related, other, requests } = useMemo(() => checkoutGroups(rows), [rows])
+    const { pin, pinned, rest } = usePins(sessionId, other, store.extensionEpoch(), rows.some(r => r.pending))
+    const failed = rows.some(r => r.pulls?.problem && !['not-github', 'no-remote'].includes(r.pulls.problem))
+    const requestsFailed = rows.some(r => r.pulls?.requestsUnavailable)
+    if (!related.length && !other.length && !requests.length && !failed && !requestsFailed) return null
+    const render = (pull, group) => h(CompactPull, { key: pullKey(pull), sessionId, pull, readOnly: true, request: group === 'requests',
+      pinned: pinned.includes(pull), pin: other.includes(pull) ? pin : undefined })
+    const label = other.every(p => p.projectId) ? 'platform.otherMR' : other.every(p => !p.projectId) ? 'pulls.myOtherPullRequests' : 'panel.otherPulls'
+    return h('div', { 'data-fig-workbench-pulls': '' },
+      h(PullGroups, { related: [...pinned, ...related], requests, other: rest, otherLabel: t(label), render }),
+      (failed || requestsFailed) && h('button', { type: 'button', className: 'fig-wb-link', onClick: () => store.statuses.load(sessionId) }, t(failed ? 'pulls.couldNotReadPullRequests' : 'platform.requestsFailed'), ' · ', t('card.retry')))
+  }
+
+  // Window-only placement. Never pass pins to the Host's ownership or review checks.
+  const pins = new Map()
+  function usePins(sessionId, list, epoch, pending) {
+    const [, redraw] = useState(0)
+    const id = p => JSON.stringify([epoch, pullKey(p)])
+    const linked = pins.get(sessionId) ?? new Set()
+    useEffect(() => {
+      if (pending) return
+      const visible = new Set(list.map(id))
+      for (const key of linked) if (!visible.has(key)) linked.delete(key)
+      if (!linked.size) pins.delete(sessionId)
+    }, [list, sessionId, pending, epoch])
+    const pin = p => {
+      if (!linked.delete(id(p))) linked.add(id(p))
+      pins.set(sessionId, linked); redraw(n => n + 1)
+    }
+    return { pin, pinned: list.filter(p => linked.has(id(p))), rest: list.filter(p => !linked.has(id(p))) }
+  }
   function Pulls({ sessionId, repository, running }) {
     const entry = useSyncExternalStore(store.subscribeData, () => store.pulls.get(sessionId))
-    const [all, setAll] = useState(false)
-    const [others, setOthers] = useState(false)
-    const [reviewing, setReviewing] = useState(false)
-    const value = entry?.value
+    const value = entry?.error ? undefined : entry?.value
     usePullPolling(sessionId, entry)
     const own = value?.session ?? []
     const list = value?.pulls ?? []
     const requests = value?.requests ?? []
-    const repo = repository?.remote?.web ? repository.remote.path : undefined
+    const repo = value?.repo
+    // The same epoch source as CheckoutPulls, so a pin and a row key mean the same thing in both.
+    const { pin, pinned, rest: other } = usePins(sessionId, list, store.extensionEpoch(), !value || entry.loading)
+    const row = (pull, props) => h(CompactPull, { key: pullKey(pull), sessionId, pull, repo, running, ...props })
+    const mr = value?.project?.platform === 'gitlab'
+    if (!repository.remote && !own.length && !requests.length && !list.length) return null
+    if (!own.length && !list.length && !requests.length && !value?.extensionUnavailable && !value?.requestsUnavailable && !value?.problem &&
+        (!entry?.error || entry.error === 'not-github' || entry.error === 'not-repository')) return null
     let body
-    if (!value) body = h('div', { style: muted }, entry?.error ? t('pulls.couldNotReadPullRequestsShort') : t('pulls.reading'))
+    if (!value) body = null
     else if (value.problem) body = h('div', { style: muted, title: value.message }, (problems[value.problem] ?? problems.failed)())
-    else body = [
-      own.length === 0 ? h('div', { key: 'none', style: muted }, t('pulls.noPullRequestsInThis'))
-        : (all ? own : own.slice(0, SHOWN_ROWS)).map(pull => h(CompactPull, { key: pull.url, sessionId, pull, own: true, repo, running })),
-      own.length > SHOWN_ROWS && h('button', { key: 'more', type: 'button', className: 'fig-wb-link', style: { alignSelf: 'flex-start', padding: '2px 0' }, onClick: () => setAll(!all) },
-        all ? t('pulls.showFewer') : t('pulls.showMore', { count: own.length - SHOWN_ROWS })),
-      list.length > 0 && h(Fold, { key: 'other-pulls', name: 'other-pulls', open: others, onToggle: () => setOthers(!others), label: t('pulls.myOtherPullRequests'), count: list.length }),
-      ...(others ? list.map(pull => h(CompactPull, { key: pull.url, sessionId, pull, own: false, repo, running })) : []),
-      requests.length > 0 && h(Fold, { key: 'requests-toggle', name: 'requests-toggle', open: reviewing, onToggle: () => setReviewing(!reviewing), label: t('pulls.waitingForMyReviewHere'), count: requests.length }),
-      ...(reviewing ? requests.map(pull => h(CompactPull, { key: pull.url, sessionId, pull, request: true, repo, running })) : [])
-    ]
-    return h('div', { style: section, 'data-fig-workbench-pulls': '' },
-      h('div', { style: heading, title: value?.readAt ? t('pulls.updated') + new Date(value.readAt).toLocaleTimeString() : undefined },
-        h('span', null, t('pulls.pullRequests')), h('span', null, value?.session ? String(own.length) : '')),
+    else body = h(PullGroups, { key: 'groups', related: [...pinned, ...own], requests, other, otherLabel: t(mr ? 'platform.otherMR' : 'pulls.myOtherPullRequests'),
+      render: (p, group) => row(p, group === 'requests' ? { request: true } : group === 'other' ? { pin } : own.includes(p) ? { own: true } : { pinned: true, pin }) })
+    return h('div', { 'data-fig-workbench-pulls': '', title: value?.readAt ? t('pulls.updated') + new Date(value.readAt).toLocaleTimeString() : undefined },
       entry?.error && h('div', { role: 'status', style: muted }, value ? t('pulls.updateFailedShowingPreviousResults') : (problems[entry.error] ?? problems.failed)()),
       value?.extensionUnavailable && h('div', { role: 'status', style: muted }, t('pulls.extensionUnavailable')),
+      value?.requestsUnavailable && h('div', { role: 'status', style: muted }, t('platform.requestsFailed')),
+      (entry?.error || value?.extensionUnavailable || value?.problem || value?.requestsUnavailable) && h('button', { type: 'button', disabled: entry.loading, className: 'fig-wb-link', onClick: () => store.pulls.load(sessionId, true) }, t('card.retry')),
       body)
   }
 
-  return { Pulls, PullChecks, PullActions, ReviewSummary, usePullPolling, pullLabels, pullTone }
+  return { Pulls, CheckoutPulls, PullChecks, PullActions, ReviewSummary, usePullPolling, pullLabels, pullTone, pullIcon }
+}
+
+// Two checkouts can share a remote. A session match in either wins over an unrelated listing.
+const pullKey = p => JSON.stringify([p.projectId, p.url])
+export function checkoutGroups(rows) {
+  const related = new Map(), other = new Map(), requests = new Map()
+  for (const { pulls } of rows) {
+    for (const p of pulls?.session ?? []) if (p.current || !related.has(pullKey(p))) related.set(pullKey(p), p)
+    for (const p of pulls?.pulls ?? []) other.set(pullKey(p), p)
+    for (const p of pulls?.requests ?? []) requests.set(pullKey(p), p)
+  }
+  for (const key of related.keys()) { other.delete(key); requests.delete(key) }
+  for (const key of requests.keys()) other.delete(key)
+  return { related: [...related.values()], other: [...other.values()], requests: [...requests.values()] }
 }

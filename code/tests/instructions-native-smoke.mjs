@@ -15,7 +15,17 @@ const report = { status: 'fail', startedAt: new Date().toISOString(), cases: [] 
 const root = await mkdtemp(join(tmpdir(), 'fig-instructions-native-'))
 try {
   process.argv[1] = join(modules, '@deepseek-ai/dsh/lib/index.js')
-  const { Session } = await import(pathToFileURL(join(modules, '@deepseek-ai/dsh-session/lib/index.js')))
+  // DSH 0.3 builds a Session from Session data (Session.create is gone): an in-memory data service over the fixed
+  // DSH's own Cordis, its ArraySessionData and checkSessionLog, then Session.fromData.
+  const fixed = path => import(pathToFileURL(join(modules, path)))
+  const [{ Context }, { SessionDataService, ArraySessionData }, { checkSessionLog }, { Session }] = await Promise.all([
+    fixed('@deepseek-ai/cordis/lib/index.js'), fixed('@deepseek-ai/dsh-session-data/lib/index.js'),
+    fixed('@deepseek-ai/dsh-session/lib/index.js'), fixed('@deepseek-ai/dsh-session-store/lib/index.js')])
+  class MemorySessionData extends SessionDataService {
+    async createData(header, options) { return new ArraySessionData(checkSessionLog(header.id, header, options.seed ?? [], 0, 'snapshot'), this) }
+  }
+  const sessionData = new MemorySessionData(new Context())
+  const newSession = async id => Session.fromData(await sessionData.create(id), { mode: 'create' })
   const { createUserMessage } = await import(pathToFileURL(join(modules, '@deepseek-ai/dsh-llm/lib/index.js')))
   // Its own DSH home: the switches live there, and this smoke turns guidance off.
   process.env.DSH_HOME = join(root, 'home')
@@ -27,7 +37,7 @@ try {
   await apply({ on: (name, fn) => { assert.equal(name, 'agent/pre-step'); callback = fn; registrations++ },
     workingDirectory: { ensure: async () => { ensures++; return project } }, inject: () => {}, provide: () => {} }, { startupDirectory: root })
   assert.equal(registrations, 1)
-  const session = Session.create('synthetic-source-test')
+  const session = await newSession('synthetic-source-test')
   const append = snapshot => session.append('user/message', createUserMessage(snapshot), { surfaceOp: 'append' })
   const first = append(instructionSnapshot('SYNTHETIC-NATIVE-RULE', []))
   const second = append(guidanceSnapshot([]))
@@ -52,7 +62,7 @@ try {
   assert.match(changed.messages[0].content[0].text, /SYNTHETIC-CHANGED-RULE/)
   assert.equal(session.deriveMessages().findLast(m => m.source?.kind === 'fig-harness-guidance').source.digest, guidanceDigest)
   await writeFile(join(process.env.DSH_HOME, 'fig', 'workspace-instructions.json'), JSON.stringify({ schema: 1, harnessGuidance: false }))
-  const fresh = { agent: { session: Session.create('synthetic-off') }, signal: args.signal }
+  const fresh = { agent: { session: await newSession('synthetic-off') }, signal: args.signal }
   const off = await callback(fresh, async () => enter)
   assert.deepEqual(off.messages.map(m => m.source.kind), ['fig-workspace-instructions'])
   report.cases.push({ id: 'compaction-no-inbox-source-repair-and-dedup', status: 'pass' }, { id: 'reject-unchanged', status: 'pass' },

@@ -7,8 +7,11 @@ window.__ModuleLoader__.load({
       inject: [],
       apply(ctx) {
         const listeners = new Set()
-        const state = { edition: 'team', available: true, name: 'Cloud Member', organization: 'Org A', allowPersonal: false }
-        const record = window.__cloudSource = { actions: [], reads: 0 }
+        // avatarUrl as Cowork's base sends it (NOTICE 2026-12-12): same origin, `?v=` the picture digest's first 16 hex digits.
+        let state = { edition: 'team', available: true, name: 'Cloud Member', organization: 'Org A', allowPersonal: false,
+          avatarUrl: '/fig-cowork/team/v1/members/cloud-member/avatar?v=0123456789abcdef' }
+        const record = window.__cloudSource = { actions: [], reads: 0,
+          setAvatar(avatarUrl) { state = { ...state, avatarUrl }; for (const listener of listeners) listener(state) } }
         ctx.provide('figEditionSource', Object.freeze({
           version: 1,
           actions: Object.freeze(['signOut']),

@@ -10,7 +10,7 @@ import { dshRuntimeRoot, ensureDshRuntime, lockedRelease, staleRuntimes, type Ds
 import { delimiter, isAbsolute, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { findNodeRuntime, resolveLaunchProxy } from '../../harness/environment'
-import { launchDsh } from '../../harness/dsh-versions'
+import { dshCandidate, launchDsh } from '../../harness/dsh-versions'
 import { errorText, logLine, sanitizeLog, stripAnsi } from '../../harness/shared/log'
 import type { ServiceState } from '../shared/protocol'
 import { tr } from './language'
@@ -24,15 +24,19 @@ import type { ProfileState } from '../../harness/shared/profile-contract.ts'
 import { pnpmShim, windowsPnpmShim, pnpmVersion } from './pnpm-shim'
 import { startCoworkPluginBridge } from './cowork-plugin-bridge'
 import { startCoworkModelForwarder } from './cowork-model-forwarder'
-import type { TeamAuthorization, TeamRequestProof } from './cowork-session'
+import type { SignedConfirmation, TeamAuthorization, TeamRequestProof } from './cowork-session'
 import { applyTeamMarketPolicy, teamBundleAllowlist } from './team-market-plugins'
 import { inviteRuntime, lockedInstallEnvironment, npmRegistries, type FetchNodeArchive } from './managed-node'
+import { groupAlive, openHostLog, type HostRecord } from './dsh-host'
+import { HostSession, type HostOptions } from './host-session'
+
+export type { HostOptions } from './host-session'
 
 /**
  * The DSH release whose native model settings Fig patches for account model discovery (shell-bridge/native-model-catalog.js). Another release runs without the patch, on its own catalog, until it is verified and
  * named here; the patch goes once DSH offers a hook between credential resolution and its pi-ai model list.
  */
-const modelCatalogRelease = '0.2.2-rc.5'
+const modelCatalogRelease = '0.3.0-rc.2'
 
 export interface LaunchCommand {
   executable: string
@@ -45,8 +49,14 @@ export interface ServiceOptions {
   homeDirectory: string
   workingDirectory: string
   previousDshHome?: string
+  /** Runs before a new DSH starts on this home (not when one is adopted): the home is not in use by any DSH. */
+  beforeLaunch?: () => Promise<void>
   /** The extra skill folder the skills-dir package registers; none when unset. */
   skillDirectory?: string
+  /** A team Profile's folders as the settings page shows them (team-directories.ts). */
+  teamDirectories?: import('./team-directories').TeamDirectoryState
+  /** False when the default Workspace was chosen apart from the startup folder (settings shows 「跟随启动目录」 then). */
+  defaultWorkspaceFollows?: boolean
   /** The packages' own patches, in load order; Fig's config layer (plugin-config.ts) follows them. */
   webPatches?: readonly string[]
   /** Packages installed into the Web profile as plugin bundles (bundles.ts): the build folder and each package's
@@ -62,6 +72,10 @@ export interface ServiceOptions {
   dshRuntime?: DshRuntimeLock
   environment?: NodeJS.ProcessEnv
   inviteRuntime?: { country: string; fetchArchive: FetchNodeArchive }
+  /** Where a build without `inviteRuntime` gets the Fig-managed Node.js when this Mac has no Node.js DSH supports. */
+  nodeFallback?: { country: string; fetchArchive: FetchNodeArchive }
+  /** Finds this Mac's own Node.js (tests replace it). */
+  findNode?: typeof findNodeRuntime
   /** Fig's capture mode for the `preview` tool (harness/preview). */
   previewCommand?: { executable: string, args: string[] }
   attentionBootstrap?: string
@@ -74,13 +88,15 @@ export interface ServiceOptions {
   /** Cowork edition events kept on disk (cowork-events.ts); the plugin bridge's failures go there too. */
   coworkLog?: (line: string) => void
   authorizeLocalJob?: (profile: string, plugin: string, action: string) => Promise<{ expiresAt: string }>
-  confirmTeamAction?: (profile: string, action: unknown, target: unknown, signal: AbortSignal) => Promise<boolean>
+  confirmTeamAction?: (profile: string, action: unknown, target: unknown, signal: AbortSignal, signed?: SignedConfirmation) => Promise<boolean>
   startupTimeoutMs?: number
   stopTimeoutMs?: number
   /** Rejects when this process must not start DSH again (bundle-replacement.ts); its message is shown. */
   ensureCurrent?: () => Promise<void>
   /** Dependency injection for lifecycle tests; never configurable through renderer IPC. */
   resolveCommand?: () => Promise<LaunchCommand>
+  /** Keep DSH running past this Fig (dsh-host.ts), read at each start; undefined: DSH stops with Fig as before. */
+  host?: () => HostOptions | undefined
 }
 
 type NodeRuntime = Awaited<ReturnType<typeof findNodeRuntime>>
@@ -146,7 +162,11 @@ export async function stopProcessGroup(pid: number, graceMs = 5000): Promise<voi
   }
 }
 
-/** Owns exactly the process group created for this application launch. */
+/**
+ * Owns exactly the process group created for this application launch: installs DSH and its plugins, starts it and
+ * stops it. In host mode (ServiceOptions.host) it holds a HostSession (host-session.ts) for what outlives this Fig:
+ * the DSH a previous Fig left running, adopted or waited for, and the record that lets the next Fig adopt this one.
+ */
 export class DshService extends EventEmitter {
   private child?: ChildProcess
   private controller?: AbortController
@@ -156,15 +176,28 @@ export class DshService extends EventEmitter {
   private attention?: Attention
   private profileState?: ProfileState
   private activeUpdates: Record<string, string> = {}
+  /** The background DSH side (host-session.ts): host mode for the current start, adoption, record and liveness. */
+  private readonly host: HostSession
   private current: ServiceState = { phase: 'idle', message: tr('准备启动', 'Getting ready'), logs: [] }
 
-  constructor(private readonly options: ServiceOptions) { super() }
+  constructor(private readonly options: ServiceOptions) {
+    super()
+    this.host = new HostSession({ home: options.homeDirectory, log: line => this.log(line), update: patch => this.update(patch),
+      stopGroup: pid => stopProcessGroup(pid, this.stopTimeout) })
+  }
 
   get state(): ServiceState { return { ...this.current, logs: [...this.current.logs] } }
   get launchUrl(): string | undefined {
     const child = this.child
-    if (this.current.phase === 'ready' && child?.exitCode === null && child.signalCode === null) return this.url
+    if (this.current.phase !== 'ready') return
+    const adopted = this.host.adopted
+    if (adopted) return groupAlive(adopted) ? this.url : undefined
+    if (child?.exitCode === null && child.signalCode === null) return this.url
   }
+  /** Whether this DSH outlives Fig when Fig quits keeping it (release()). */
+  get persistent(): boolean { return this.host.persistent && this.current.phase === 'ready' }
+  /** An adopted DSH started from other plugins, folders or release: renew it when idle (retry()). */
+  get stale(): boolean { return this.host.stale && this.current.phase === 'ready' }
   /** The Profile as this start installed it (external plugins and their state); undefined before the first start. */
   get profile(): ProfileState | undefined { return this.profileState }
   /** Package name → plugin update version linked at the last start (plugin-updates.ts). */
@@ -188,8 +221,42 @@ export class DshService extends EventEmitter {
     if (this.pending) return this.pending
     if (this.stopped) await this.stopped
     if (this.current.phase === 'ready') return
-    this.pending = this.launch().finally(() => { this.pending = undefined })
+    this.host.mode = process.platform === 'win32' ? undefined : this.options.host?.()
+    this.pending = (this.host.mode ? this.attachOrLaunch() : this.launch()).finally(() => { this.pending = undefined })
     return this.pending
+  }
+
+  /** Adopts the DSH a previous Fig left running when it is reachable and speaks this shell's contract; else starts one. */
+  private async attachOrLaunch(): Promise<void> {
+    const controller = new AbortController()
+    this.controller = controller
+    this.update({ phase: 'checking', message: tr('检查本机运行环境', 'Checking the local runtime'), logs: [], error: undefined, pid: undefined })
+    const record = await this.host.check(controller.signal)
+    if (controller.signal.aborted) return
+    if (record) return this.adopt(record)
+    return this.launch()
+  }
+
+  private async adopt(record: HostRecord): Promise<void> {
+    this.url = record.url
+    this.attention = record.attention
+    if (record.profile) this.profileState = record.profile
+    this.activeUpdates = record.updates
+    await this.host.adopt(record, text => this.log(text), () => {
+      void this.hostLost()
+      this.update({ phase: 'failed', pid: undefined, message: tr('DSH 意外停止', 'DSH stopped unexpectedly'),
+        error: tr('后台 DSH 已停止。请查看诊断后重试。', 'The background DSH stopped. Check the diagnostics and retry.') })
+      this.emit('process-exit')
+      this.emit('confirmed-exit')
+    })
+    this.update({ phase: 'ready', pid: record.pid, message: tr('DSH 已就绪', 'DSH is ready') })
+    this.emit('ready', record.url)
+  }
+
+  /** Forgets a host-mode DSH that is gone or stopped (HostSession.lost) and its launch URL. */
+  private hostLost(): Promise<void> {
+    this.url = undefined
+    return this.host.lost()
   }
 
   private async launch(): Promise<void> {
@@ -205,6 +272,7 @@ export class DshService extends EventEmitter {
     try {
       await this.options.ensureCurrent?.()
       await mkdir(this.options.homeDirectory, { recursive: true })
+      await this.options.beforeLaunch?.()
       const prepared = this.options.resolveCommand ? { command: await this.options.resolveCommand() } : await this.resolveCommand(controller.signal)
       if (controller.signal.aborted) return
       const command = prepared.command
@@ -221,7 +289,7 @@ export class DshService extends EventEmitter {
                 throw new Error('COWORK_JOB_PLUGIN_UNAVAILABLE')
               return authorizeLocalJob(profile.id, plugin, action)
             },
-            confirm: (action, target, signal) => confirmTeamAction(profile.id, action, target, signal)
+            confirm: (action, target, signal, signed) => confirmTeamAction(profile.id, action, target, signal, signed)
           } : undefined, line => { this.log(sanitizeLog(line)); this.options.coworkLog?.(sanitizeLog(line)) })
       }
       // The organization models' loopback forwarder (contract §8): DSH's cowork routes reach it with this launch's key.
@@ -236,14 +304,18 @@ export class DshService extends EventEmitter {
       if (controller.signal.aborted) return
       this.update({ phase: 'starting', message: tr('正在启动 DSH', 'Starting DSH'), nodeVersion: command.version })
       const windows = process.platform === 'win32'
+      // Host mode writes DSH's output to a file, so it keeps running when this Fig quits (dsh-host.ts).
+      const logFile = this.host.mode && !windows ? await openHostLog(this.options.homeDirectory) : undefined
+      const output = logFile ? [logFile.fd, logFile.fd] as const : ['pipe', 'pipe'] as const
       const child = windows ? spawnWindowsJob(command.executable, command.args, this.options.workingDirectory, command.env)
         : spawn(command.executable, command.args, {
         cwd: this.options.workingDirectory,
         env: command.env,
         detached: true,
         shell: false,
-        stdio: this.attention ? ['ignore', 'pipe', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe']
+        stdio: this.attention ? ['ignore', ...output, 'pipe'] : ['ignore', ...output]
       })
+      await logFile?.close()
       if (this.attention) {
         const bootstrapPipe = (windows ? child.stdin : child.stdio[3]) as Writable
         bootstrapPipe.on('error', () => controller.abort())
@@ -298,17 +370,23 @@ export class DshService extends EventEmitter {
           for (const value of lines) line(value)
           if (buffers[kind].length > 16_384) { line(buffers[kind]); buffers[kind] = '' }
         }
-        child.stdout!.on('data', (chunk: Buffer) => consume('stdout', chunk))
-        child.stderr!.on('data', (chunk: Buffer) => consume('stderr', chunk))
+        const follower = logFile ? this.host.follow(chunk => consume('stdout', chunk)) : undefined
+        if (!follower) {
+          child.stdout!.on('data', (chunk: Buffer) => consume('stdout', chunk))
+          child.stderr!.on('data', (chunk: Buffer) => consume('stderr', chunk))
+        }
         child.once('error', error => finish(new Error(tr(`无法启动 DSH：${error.message}`, `Could not start DSH: ${error.message}`))))
-        child.once('close', (code, signal) => {
+        child.once('close', async (code, signal) => {
+          // Host mode reads DSH's output from its log file: read it to the end before telling why DSH stopped.
+          await follower?.stop()
           if (buffers.stdout) line(buffers.stdout)
           if (buffers.stderr) line(buffers.stderr)
           const error = new Error(tr(`DSH 已停止（${signal ?? `退出码 ${code}`}）。请查看诊断后重试。`, `DSH stopped (${signal ?? `exit code ${code}`}). Check the diagnostics and retry.`))
           if (!settled) finish(npmNetworkFailure
             ? new Error(tr('无法连接 npm 获取 DSH。请检查网络或代理设置，然后重试。', 'Could not reach npm to get DSH. Check the network or proxy settings, then retry.'))
             : error)
-          else if (!controller.signal.aborted) {
+          else if (!controller.signal.aborted && !this.host.released) {
+            if (this.host.mode) void this.hostLost()
             this.url = undefined
             this.update({ phase: 'failed', message: tr('DSH 意外停止', 'DSH stopped unexpectedly'), error: error.message })
             // Reap remaining descendants immediately; never retain an exited leader's PID for a later retry.
@@ -319,7 +397,11 @@ export class DshService extends EventEmitter {
           }
         })
       })
+      if (this.host.mode && !windows && this.url && this.child === child && child.pid) {
+        await this.host.record(child.pid, { url: this.url, attention: this.attention, profile: this.profileState, updates: this.activeUpdates })
+      }
     } catch (error) {
+      this.host.stopFollowing()
       teamBridge?.close()
       modelForwarder?.close()
       if (this.child?.pid) await this.stopChild(this.child)
@@ -357,19 +439,31 @@ export class DshService extends EventEmitter {
 
   /** The runtime and the environment DSH and its npm installs run with. */
   private async launchEnvironment(signal: AbortSignal) {
-    const invite = this.options.inviteRuntime
-    const managed = invite && await inviteRuntime({ ...invite, root: join(figCacheRoot(), 'node'),
+    const prepare = (source: { country: string; fetchArchive: FetchNodeArchive }) => inviteRuntime({ ...source, root: join(figCacheRoot(), 'node'),
       environment: this.options.environment ?? process.env, signal, onDownload: host => {
         this.update({ message: tr('正在准备 Node.js（首次联网下载）', 'Preparing Node.js (first download)') })
         this.log(`Downloading Node.js from ${host}`)
       }
-    }).catch(error => {
+    }).then(managed => {
+      this.log(`Node.js ${managed.version} (${managed.source}, ${process.arch}, ABI ${managed.abi})`)
+      return managed
+    }, error => {
       signal.throwIfAborted()
       this.log(sanitizeLog(errorText(error)))
       throw new Error(tr('Node.js 准备失败。请检查网络后重试。', 'Could not prepare Node.js. Check your connection and retry.'))
     })
-    const runtime = managed ?? await findNodeRuntime(this.options.environment)
-    if (managed) this.log(`Node.js ${managed.version} (${managed.source}, ${process.arch}, ABI ${managed.abi})`)
+    const invite = this.options.inviteRuntime, fallback = this.options.nodeFallback
+    // Without a supported Node.js of its own (DSH 0.3: ^24.22.3 || >=26.13.1), a trial build uses the managed one too.
+    const runtime: NodeRuntime & { abi?: string } = invite ? await prepare(invite) : await (this.options.findNode ?? findNodeRuntime)(this.options.environment).catch(error => {
+      if (!fallback) throw error
+      signal.throwIfAborted()
+      this.log(`No supported Node.js found (${sanitizeLog(errorText(error))}); using the Fig-managed Node.js`)
+      // Both ways out stay in the message (code review 16, M5): install a supported Node.js, or retry the download.
+      return prepare(fallback).catch(failed => {
+        signal.throwIfAborted()
+        throw new Error(`${errorText(error)}\n${tr('Fig 托管的 Node.js 也没能准备好，请检查网络后重试。', 'The Fig-managed Node.js could not be prepared either. Check your connection and retry.')}`, { cause: failed })
+      })
+    })
     const npmCache = figNpmCache()
     const env: NodeJS.ProcessEnv = { ...await resolveLaunchProxy(runtime.environment),
       DSH_HOME: this.options.homeDirectory,
@@ -393,7 +487,7 @@ export class DshService extends EventEmitter {
     }
     if (shim) env.PATH = [shim, env.PATH ?? ''].filter(Boolean).join(delimiter)
     delete env.FORCE_COLOR
-    return { runtime, env, npmCache, abi: managed?.abi }
+    return { runtime, env, npmCache, abi: runtime.abi }
   }
 
   /**
@@ -430,7 +524,9 @@ export class DshService extends EventEmitter {
       if (this.options.inviteRuntime) throw new Error(tr('DSH 安装失败。请检查启动日志后重试。', 'DSH installation failed. Check the startup log and retry.'))
       throw failure
     }
-    for (const folder of staleRuntimes(root, installed.folder)) {
+    // A candidate run (npm run dsh:verify) leaves older installs alone: pruning to the newest two would drop the verified
+    // release's install that the same verification's build and license inventory still read.
+    for (const folder of dshCandidate() ? [] : staleRuntimes(root, installed.folder)) {
       await rm(folder, { recursive: true, force: true }).then(() => this.log('Removed an older DSH install: ' + folder),
         error => this.log(sanitizeLog('An older DSH install was not removed: ' + errorText(error))))
     }
@@ -489,7 +585,8 @@ export class DshService extends EventEmitter {
     const config = this.options.webPatches?.length || bundles ? await writePluginConfig(this.options.homeDirectory, {
       startupDirectory: this.options.workingDirectory, previousDshHome: this.options.previousDshHome, profile,
       workbenchProvider: workbenchProviders.length === 1 ? workbenchProviders[0] : undefined,
-      skillDirectory: this.options.skillDirectory, previewRenderer: this.options.previewCommand
+      skillDirectory: this.options.skillDirectory, previewRenderer: this.options.previewCommand, teamDirectories: this.options.teamDirectories,
+      defaultWorkspaceFollows: this.options.defaultWorkspaceFollows
     }, new Set(switchedOff)) : undefined
     return { patches: [...this.options.webPatches ?? [], ...fallback, ...config ? [config] : []], profile, allowedMarketBundles }
   }
@@ -517,12 +614,16 @@ export class DshService extends EventEmitter {
     this.update({ phase: 'stopping', message: tr('正在停止 DSH', 'Stopping DSH') })
     try {
       if (this.child?.pid) await this.stopChild(this.child)
+      // An older DSH being waited for (waitUntilIdle) keeps running; an adopted one stops only if it is still that DSH.
+      await this.host.stopAdopted()
     } catch (error) {
       // Keep the child so the next stop or retry tries again; 'failed' lets the page offer Retry.
       this.update({ phase: 'failed', message: tr('无法停止 DSH', 'Could not stop DSH'), error: sanitizeLog(errorText(error)) })
       throw error
     }
     await this.pending
+    await this.hostLost()
+    this.host.stopWaiting()
     this.child = undefined
     this.url = undefined
     this.attention = undefined
@@ -530,8 +631,19 @@ export class DshService extends EventEmitter {
     this.emit('confirmed-exit')
   }
 
-  /** Last-resort cleanup on synchronous process exit; normal quit awaits stop(). */
+  /**
+   * Quitting while keeping DSH (multi-device sessions plan): a recorded host-mode DSH keeps running for the next Fig.
+   * Anything else stops as before.
+   */
+  async release(): Promise<void> {
+    if (!this.persistent) return this.stop()
+    await this.host.release()
+    this.child?.unref()
+  }
+
+  /** Last-resort cleanup on synchronous process exit; normal quit awaits stop(). A recorded host-mode DSH survives a crash. */
   killOnExit(): void {
+    if (this.host.released || this.host.persistent) return
     if (!this.child?.pid) return
     try {
       if (process.platform === 'win32') this.child.kill()

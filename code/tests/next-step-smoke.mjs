@@ -73,15 +73,8 @@ try {
   assert.equal(checks.englishFills, 'Commit the change')
   await clear()
 
-  // Turned off: the same reply shows nothing.
-  assert.deepEqual(await rpc('/fig-composer', 'next-step/enable', { enabled: false }), { enabled: false })
-  await turn('好了。', '继续')
-  await page.waitForTimeout(1500)
-  checks.offNoHint = await hint.count() === 0
-  assert.ok(checks.offNoHint)
-
   passed = true
-  await writeResult(evidence, { date: new Date().toISOString().slice(0, 10), scope: 'composer: generated next-step hint with earlier exchanges as context, in the empty input; Tab, empty answer, switch off. Offline synthetic model', status: 'pass', checks,
+  await writeResult(evidence, { date: new Date().toISOString().slice(0, 10), scope: 'composer: generated next-step hint with earlier exchanges as context, in the empty input; Tab, empty answer (no switch: on with the plugin). Offline synthetic model', status: 'pass', checks,
     not_verified: ['quality of real models\' suggestions', 'packaged app', 'dark theme and narrow width'] })
   console.log('PASS', JSON.stringify(checks))
 } catch (error) { await page?.screenshot({ path: join(evidence, 'failure.png') }); throw error } finally { await app?.close(); await cleanUp(state.profile, passed) }

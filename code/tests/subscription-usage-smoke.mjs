@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict'
 import { mkdir, writeFile, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { isolatedProfile, launchFig, workbenchPage, cleanUp } from '../scripts/isolated-fig.mjs'
+import { isolatedProfile, launchFig, workbenchPage, cleanUp, until } from '../scripts/isolated-fig.mjs'
 const evidence = new URL('../../work/verification/subscription-rings/', import.meta.url).pathname
 await mkdir(evidence, {recursive: true})
 const state = await isolatedProfile('subscription-rings', {extraEnv: profile => ({GROK_HOME: join(profile, 'grok'), GROK_AUTH_PATH: join(profile, 'grok/auth.json'), CODEX_HOME: join(profile, 'codex')})})
 let app, page, passed = false
 const now = new Date().toISOString()
 let signedIn = true, grokPercent = 35, chatPercent = 78
+// Running, finite animations only: DSH 0.3 pages keep looping or paused ones whose finished never settles.
+// Bounded as well: a long-running one must not hold the smoke.
+const settled = () => page.evaluate(async () => { await Promise.race([new Promise(resolve => setTimeout(resolve, 2000)),
+  Promise.all(document.getAnimations().filter(a => a.playState === 'running' && a.effect?.getComputedTiming().iterations !== Infinity).map(a => a.finished.catch(() => {})))]) })
 try {
   app = await launchFig(state.env)
   page = await workbenchPage(app)
@@ -17,9 +21,12 @@ try {
   await page.route('**/fig-grok/billing', route => route.fulfill({json: {ok: true, value: {billing: {usedPercent: grokPercent, period: 'weekly', fetchedAt: now}}}}))
   await page.route('**/fig-chatgpt/account', route => route.fulfill({json: {ok: true, value: {signedIn}}}))
   await page.route('**/fig-chatgpt/limits', route => route.fulfill({json: {ok: true, value: {source: 'live', fetchedAt: now, windows: [{minutes: 300, usedPercent: 20}, {minutes: 10080, usedPercent: chatPercent}]}}}))
-  await page.evaluate(() => window.dispatchEvent(new Event('fig:subscription-changed')))
   const g = page.locator('[data-fig-subscription-usage="grok"]'), c = page.locator('[data-fig-subscription-usage="chatgpt"]')
-  await g.waitFor(); await c.waitFor()
+  // DSH 0.3 loads page plugins after the workbench shows: ask again until both providers have listened and drawn.
+  await until(async () => {
+    await page.evaluate(() => window.dispatchEvent(new Event('fig:subscription-changed')))
+    return await g.isVisible() && await c.isVisible()
+  }, { timeout: 30000, interval: 1000, message: 'usage rings did not appear' })
   await page.waitForFunction(() => document.querySelector('[data-fig-subscription-usage="chatgpt"]').getAttribute('aria-label').includes('78%'))
   const boxes = async () => [await g.boundingBox(), await c.boundingBox()]
   let [gb, cb] = await boxes()
@@ -33,7 +40,7 @@ try {
   for (const width of [1024, 1440, 1920, 2560, 390]) {
     await page.setViewportSize({width, height: 900})
     if (width === 390) await page.locator('[data-sidebar-opener]').click()
-    await page.evaluate(async () => { await Promise.all(document.getAnimations().map(a => a.finished.catch(() => {}))) })
+    await settled()
     const gearRect = await gear.boundingBox()
     const row = await page.locator('[data-slot="sidebar"] [class*="_settingsArea"]').boundingBox()
     const account = await login.boundingBox()
@@ -73,7 +80,7 @@ try {
   await page.waitForFunction(() => {const a = document.querySelector('[data-fig-subscription-usage="grok"]').getBoundingClientRect(), b = document.querySelector('[data-fig-subscription-usage="chatgpt"]').getBoundingClientRect(); return b.y > a.y && Math.abs(a.x-b.x)<1})
   for (const theme of ['light', 'dark']) {
     await page.setViewportSize({width:1440,height:900})
-    await page.evaluate(async () => { await Promise.all(document.getAnimations().map(a => a.finished.catch(() => {}))) })
+    await settled()
     await login.click()
     await page.getByRole('menuitem', {name: '主题外观'}).hover()
     await page.getByRole('menuitemradio', {name: theme === 'dark' ? '深色' : '浅色', exact: true}).click()
@@ -84,13 +91,13 @@ try {
       if (width === 390) await page.locator('[data-sidebar-opener]').click()
       if (width !== 390 && !await gear.isVisible()) await page.locator('[data-fig-rail-toggle]').click()
       await gear.waitFor({state: 'visible'})
-      await page.evaluate(async () => { await Promise.all(document.getAnimations().map(a => a.finished.catch(() => {}))) })
+      await settled()
       const b = await gear.boundingBox(), a = await login.boundingBox()
       assert.ok(Math.abs(b.y + b.height/2 - a.y - a.height/2)<1, `${theme} ${width} gear center`)
       const row = await page.locator('[data-slot="sidebar"] [class*="_settingsArea"]').boundingBox()
       assert.ok(Math.abs(b.x + b.width - row.x - row.width)<1, `${theme} ${width} gear right edge`)
       await c.hover(); await page.getByRole('tooltip').waitFor()
-      await page.evaluate(async () => { await Promise.all(document.getAnimations().map(animation => animation.finished.catch(() => {}))) })
+      await settled()
       const overflow = await page.evaluate(() => Math.max(0, document.documentElement.scrollWidth-innerWidth))
       assert.equal(overflow, 0)
       await page.waitForFunction(() => [...document.querySelectorAll('[data-fig-subscription-usage]')].every(el => {for(let n=el;n;n=n.parentElement) if (getComputedStyle(n).opacity === '0' || n.className?.includes?.('_fading')) return false; return true}))
@@ -102,7 +109,7 @@ try {
   }
   grokPercent = 60; chatPercent = 91
   await page.evaluate(() => window.dispatchEvent(new Event('fig:subscription-changed')))
-  await page.waitForFunction(() => document.querySelector('[data-fig-subscription-usage="chatgpt"] circle[pathLength]').getAttribute('stroke') === '#e5484d')
+  await page.waitForFunction(() => document.querySelector('[data-fig-subscription-usage="chatgpt"] circle[pathLength]')?.getAttribute('stroke') === '#e5484d')
   assert.equal(await g.locator('circle[pathLength]').getAttribute('stroke'), '#d99a16')
   signedIn = false
   await page.evaluate(() => window.dispatchEvent(new Event('fig:subscription-changed')))

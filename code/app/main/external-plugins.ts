@@ -76,18 +76,33 @@ export interface PackageInfo {
   /** The business plugin it belongs to; absent for the base layer. */
   plugin?: string
   pluginTitle?: string
+  /** Its English display name (`fig.pluginTitleEn`); the Plugins page falls back to `pluginTitle`. */
+  pluginTitleEn?: string
   /** The group's display name (`fig.groupTitle`), from any of its packages. */
   groupTitle?: string
+  /** The group's English display name (`fig.groupTitleEn`). */
+  groupTitleEn?: string
+  /** One sentence on what it does for the Plugins page (`fig.summary`, Chinese) and in English (`fig.summaryEn`). */
+  summary?: string
+  summaryEn?: string
+  /** Its card icon (`fig.icon`): the `d` of one SVG path on a 20×20 grid, drawn as a stroke. */
+  icon?: string
   requires: Record<string, string>
 }
 
-/** A package's group membership: a package that names a plugin without a layer is in the business layer. */
-function membershipOf(manifest: any): { group?: string, layer: unknown, plugin: unknown, title: string, groupTitle: string } {
+const titleOf = (value: unknown) => typeof value === 'string' ? value.trim().slice(0, 64) : ''
+const summaryOf = (value: unknown) => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, 300) : ''
+/** Only path commands, numbers and separators: an icon can draw, never carry markup. */
+const iconOf = (value: unknown) => typeof value === 'string' && value.length <= 600 && /^[MmLlHhVvCcSsQqTtAaZz0-9 .,-]+$/.test(value.trim()) ? value.trim() : ''
+
+/** A package's group membership: a package that names a plugin without a layer is in the business layer. Titles come
+ * in Chinese (`pluginTitle`, `groupTitle`) and optionally English (`…En`), shown by the page's language. */
+function membershipOf(manifest: any): { group?: string, layer: unknown, plugin: unknown, title: string, titleEn: string, groupTitle: string, groupTitleEn: string } {
   const membership = manifest?.fig ?? manifest?.figCowork
   return { group: typeof membership?.group === 'string' ? membership.group : undefined,
     layer: membership?.layer ?? (membership?.plugin === undefined ? 'base' : 'business'), plugin: membership?.plugin,
-    title: typeof membership?.pluginTitle === 'string' ? membership.pluginTitle.trim().slice(0, 64) : '',
-    groupTitle: typeof membership?.groupTitle === 'string' ? membership.groupTitle.trim().slice(0, 64) : '' }
+    title: titleOf(membership?.pluginTitle), titleEn: titleOf(membership?.pluginTitleEn),
+    groupTitle: titleOf(membership?.groupTitle), groupTitleEn: titleOf(membership?.groupTitleEn) }
 }
 
 export async function checkPackage(folder: string, dshRelease: string, { fig = false } = {}): Promise<PackageInfo> {
@@ -106,7 +121,7 @@ export async function checkPackage(folder: string, dshRelease: string, { fig = f
   if (fits === undefined) throw new Error(reason(`无法识别 engines.dsh 范围「${range}」`, `Unreadable engines.dsh range "${range}"`))
   if (!fits) throw new CheckFailure(reason(`engines.dsh「${range}」不包含 Fig 使用的 DSH ${dshRelease}`, `engines.dsh "${range}" excludes DSH ${dshRelease}, which Fig runs`), 'engines_mismatch')
   const membership = manifest.fig ?? manifest.figCowork
-  const { group, layer, plugin: named, title, groupTitle } = membershipOf(manifest)
+  const { group, layer, plugin: named, title, titleEn, groupTitle, groupTitleEn } = membershipOf(manifest)
   const requires = membership?.requires && typeof membership.requires === 'object' && !Array.isArray(membership.requires)
     ? Object.fromEntries(Object.entries(membership.requires).filter(([, value]) => typeof value === 'string')) as Record<string, string> : {}
   if (group && layer !== 'base' && layer !== 'business') throw new Error(reason(`无法识别插件层「${layer}」`, `Unknown plugin layer "${layer}"`))
@@ -116,8 +131,10 @@ export async function checkPackage(folder: string, dshRelease: string, { fig = f
   if (group && layer === 'base' && named !== undefined)
     throw new Error(reason('基础能力的包不能声明 plugin', 'A base layer package cannot name a plugin'))
   const description = typeof manifest.description === 'string' ? manifest.description.trim().slice(0, 200) : ''
+  const summary = summaryOf(membership?.summary), summaryEn = summaryOf(membership?.summaryEn), icon = iconOf(membership?.icon)
   return { name, version, ...description ? { description } : {}, group, ...group && groupTitle ? { groupTitle } : {},
-    ...plugin ? { plugin, ...title ? { pluginTitle: title } : {} } : {}, requires }
+    ...group && groupTitleEn ? { groupTitleEn } : {}, ...summary ? { summary } : {}, ...summaryEn ? { summaryEn } : {}, ...icon ? { icon } : {},
+    ...plugin ? { plugin, ...title ? { pluginTitle: title } : {}, ...titleEn ? { pluginTitleEn: titleEn } : {} } : {}, requires }
 }
 
 /** A package archive's detached signature, `<archive>.sig.json`. */
@@ -205,26 +222,26 @@ export interface ExternalOptions {
 }
 
 /** The business plugin a package's manifest names, for a package that failed a check; only within the entry's group. */
-async function businessOf(folder: string, group?: string): Promise<{ group: string, name?: string, plugin: string, pluginTitle?: string } | undefined> {
+async function businessOf(folder: string, group?: string): Promise<{ group: string, name?: string, plugin: string, pluginTitle?: string, pluginTitleEn?: string } | undefined> {
   const manifest = await readJsonFile(join(folder, 'package.json'))
   const membership = membershipOf(manifest)
   if (!membership.group || (group && membership.group !== group)) return undefined
   if (membership.layer !== 'business' || typeof membership.plugin !== 'string' || !groupName.test(membership.plugin)) return undefined
   return { group: membership.group, ...typeof manifest.name === 'string' && packageName.test(manifest.name) ? { name: manifest.name } : {},
-    plugin: membership.plugin, ...membership.title ? { pluginTitle: membership.title } : {} }
+    plugin: membership.plugin, ...membership.title ? { pluginTitle: membership.title } : {}, ...membership.titleEn ? { pluginTitleEn: membership.titleEn } : {} }
 }
 
 /** Why a business plugin is not loaded, in both languages. */
-export function unavailableText(title: string, off: TeamPluginOff): string {
+export function unavailableText(title: string, off: TeamPluginOff, titleEn = title): string {
   if (off.off === 'platform') {
     const [zh, en] = off.platformOff?.kind === 'fault' ? ['故障', 'a fault'] : off.platformOff?.kind === 'security' ? ['安全问题', 'a security issue'] : ['平台原因', 'the platform']
     const why = off.platformOff?.reason
-    return reason(`平台因${zh}暂停了业务插件 ${title}${why ? '：' + why : ''}`, `The platform paused the business plugin ${title} for ${en}${why ? ': ' + why : ''}`)
+    return reason(`平台因${zh}暂停了业务插件 ${title}${why ? '：' + why : ''}`, `The platform paused the business plugin ${titleEn} for ${en}${why ? ': ' + why : ''}`)
   }
-  if (off.off === 'unsubscribed') return reason(`未订阅业务插件 ${title}，请租户管理员订阅`, `The business plugin ${title} is not subscribed; ask your tenant admin to subscribe`)
-  if (off.off === 'member') return reason(`业务插件 ${title} 未对你开放`, `The business plugin ${title} is not available to you`)
-  if (off.off === 'requires') return reason(`业务插件 ${title} 所需的插件不可用`, `A dependency of the business plugin ${title} is unavailable`)
-  return reason(`组织未启用业务插件 ${title}`, `Your organization has not enabled the business plugin ${title}`)
+  if (off.off === 'unsubscribed') return reason(`未订阅业务插件 ${title}，请租户管理员订阅`, `The business plugin ${titleEn} is not subscribed; ask your tenant admin to subscribe`)
+  if (off.off === 'member') return reason(`业务插件 ${title} 未对你开放`, `The business plugin ${titleEn} is not available to you`)
+  if (off.off === 'requires') return reason(`业务插件 ${title} 所需的插件不可用`, `A dependency of the business plugin ${titleEn} is unavailable`)
+  return reason(`组织未启用业务插件 ${title}`, `Your organization has not enabled the business plugin ${titleEn}`)
 }
 
 /** What stops together: the whole group for its base layer, `<group>/<plugin>` for a business plugin. */
@@ -256,18 +273,18 @@ export async function ensureExternalPlugins({ entries, trustedKeys, dshHome, dsh
       if (managed) state.failure = 'signature_invalid'
       folder = entry.source.kind === 'directory' ? entry.source.path : await unpackSigned(entry.source.path, keys, dshHome, undefined, managed)
       state.failure = 'manifest_invalid'
-      const { name, version, description, group, groupTitle, plugin: business, pluginTitle, requires } = await checkPackage(folder, dshRelease)
+      const { name, version, description, group, groupTitle, groupTitleEn, plugin: business, pluginTitle, pluginTitleEn, summary, summaryEn, icon, requires } = await checkPackage(folder, dshRelease)
       if (managed && (name !== managed.name || version !== managed.version || group !== entry.group || business !== entry.plugin))
         throw new Error(reason('插件包身份与授权清单不符', 'Package identity does not match the authorized manifest'))
       if (managedCowork && !managed && (name.startsWith('@fig-cowork/') || group === coworkGroup))
         throw new Error(reason('协作版插件必须来自授权清单', 'Cowork plugins must come from the authorized manifest'))
-      Object.assign(state, { name, version }, description ? { description } : {})
+      Object.assign(state, { name, version }, description ? { description } : {}, summary ? { summary } : {}, summaryEn ? { summaryEn } : {}, icon ? { icon } : {})
       if (group && entry.group && group !== entry.group)
         throw new Error(reason(`包声明的插件组 ${group} 与描述文件的 ${entry.group} 不一致`, `The package's group ${group} differs from the descriptor's ${entry.group}`))
-      if (group) Object.assign(state, { group }, groupTitle ? { groupTitle } : {})
+      if (group) Object.assign(state, { group }, groupTitle ? { groupTitle } : {}, groupTitleEn ? { groupTitleEn } : {})
       if (group && entry.plugin && business !== entry.plugin)
         throw new Error(reason(`包声明的业务插件 ${business ?? '（基础能力）'} 与描述文件的 ${entry.plugin} 不一致`, `The package's business plugin ${business ?? '(base layer)'} differs from the descriptor's ${entry.plugin}`))
-      if (business) Object.assign(state, { plugin: business }, pluginTitle ? { pluginTitle } : {})
+      if (business) Object.assign(state, { plugin: business }, pluginTitle ? { pluginTitle } : {}, pluginTitleEn ? { pluginTitleEn } : {})
       else if (group) delete state.plugin
       if (wanted.has(name)) throw new Error(reason(`与另一个来源的 ${name} 重名`, `Another source already provides ${name}`))
       wanted.set(name, { folder, required: entry.required, requires, state })
@@ -332,12 +349,14 @@ export async function ensureExternalPlugins({ entries, trustedKeys, dshHome, dsh
     const [zh, en = zh] = stop.why.split(' / ')
     const base = culprit.get(state.group!) === stop
     if (base) return reason(`插件组 ${state.group} 已停用：${stop.name} 未通过（${zh}）`, `Plugin group ${state.group} is off: ${stop.name} failed (${en})`)
-    const title = state.pluginTitle ?? state.plugin
-    return reason(`业务插件 ${title} 已停用：${stop.name} 未通过（${zh}）`, `Business plugin ${title} is off: ${stop.name} failed (${en})`)
+    const title = state.pluginTitle ?? state.plugin, titleEn = state.pluginTitleEn ?? title
+    return reason(`业务插件 ${title} 已停用：${stop.name} 未通过（${zh}）`, `Business plugin ${titleEn} is off: ${stop.name} failed (${en})`)
   }
   // A package that failed before its manifest was read lacks the title its siblings declare.
   const titles = new Map(states.filter(state => state.plugin && state.pluginTitle).map(state => [unitOf(state), state.pluginTitle!]))
   for (const state of states) if (state.plugin && !state.pluginTitle && titles.has(unitOf(state))) state.pluginTitle = titles.get(unitOf(state))
+  const titlesEn = new Map(states.filter(state => state.plugin && state.pluginTitleEn).map(state => [unitOf(state), state.pluginTitleEn!]))
+  for (const state of states) if (state.plugin && !state.pluginTitleEn && titlesEn.has(unitOf(state))) state.pluginTitleEn = titlesEn.get(unitOf(state))
   for (const state of states) {
     const stop = groupStopped(state)
     if (stop && (state.name !== stop.name || state.status === 'failed')) state.reason = stoppedText(state, stop)
@@ -379,7 +398,7 @@ export async function ensureExternalPlugins({ entries, trustedKeys, dshHome, dsh
     else if (stop) Object.assign(item.state, { status: record.suspended[stop.name] ? 'suspended' : 'failed', failure: name === stop.name ? 'load_failed' : 'unit_stopped' })
     else if (switchedOff(item.state)) {
       const off = switchedOff(item.state)!
-      Object.assign(item.state, { status: 'disabled', unavailable: off, reason: unavailableText(item.state.pluginTitle ?? item.state.plugin!, off) })
+      Object.assign(item.state, { status: 'disabled', unavailable: off, reason: unavailableText(item.state.pluginTitle ?? item.state.plugin!, off, item.state.pluginTitleEn ?? item.state.pluginTitle ?? item.state.plugin!) })
     }
     else if (record.suspended[name] && item.required) Object.assign(item.state, { status: 'suspended', reason: record.suspended[name] })
     else item.state.status = after?.bundles.includes(name) ? 'ready' : 'off'

@@ -18,7 +18,7 @@ test('F1 reading write failure and recovery never stop the actual notification b
  let handler:any,kinds:string[]=[],seq=0
  let cold:any[]=[]
  const effect=(run:any)=>{const dispose=run();if(typeof dispose==='function')disposers.push(dispose)}
- const scope={effect,connection:{requestRejection:()=>undefined},webServer:{register:(route:any)=>{routes.push(route);return()=>{}}}}
+ const scope={effect,webServer:{register:(route:any)=>{routes.push(route);return()=>{}}}}
  // The task activity package offers its state as `figAttention`; Fig's shell-bridge serves it to main.
  const services:any={},provide=(name:string,value:any)=>{services[name]=value},get=(name:string)=>services[name]
  const ctx:any={on:(_name:string,fn:any)=>{handler=fn},effect,provide,get,inject:(_deps:any,run:any)=>run(scope),sessionController:{list:async()=>({items:[...cold,{sessionId:'root',running:false,agentAvailable:true}]}),state:async()=>({running:false,pendingInput:kinds,cursor:seq})},workspaceRegistry:{list:()=>[{id:'w',path:'/synthetic',sessionIds:['root']}],archivedSessionIds:[]}}
@@ -27,7 +27,7 @@ test('F1 reading write failure and recovery never stop the actual notification b
  const wait=async(fn:()=>Promise<any>)=>{for(let end=Date.now()+5000;Date.now()<end;await new Promise(r=>setTimeout(r,25)))if(await fn())return;throw Error('storage fixture timeout')}
  try{
   await apply(ctx)
-  applyShellBridge({effect,provide,inject:(deps:string[],run:any)=>{assert.deepEqual(deps,['figAttention']);run({...scope,figAttention:services.figAttention,inject:(_d:any,r:any)=>r(scope)})}})
+  applyShellBridge({effect,provide,inject:(deps:string[],run:any)=>{assert.deepEqual(deps,['figAttention','sessionController','workspaceRegistry']);run({...scope,figAttention:services.figAttention,sessionController:ctx.sessionController,workspaceRegistry:ctx.workspaceRegistry,inject:(_d:any,r:any)=>r(scope)})}})
   assert.equal(services.shellCapabilities.alerts,true,'started with the desktop channel, the shell lends alerts')
   assert.equal((globalThis as any)[key],undefined,'the bootstrap is read once')
   await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve))
@@ -61,7 +61,7 @@ test('preferences that can be neither read nor set aside fall back to defaults w
  try{
   await mkdir(dir,{recursive:true});await writeFile(join(dir,'preferences.json'),'{"schema":1,"notifications":false,"dock":false}');await chmod(join(dir,'preferences.json'),0o000);await chmod(dir,0o555)
   const effect=(run:any)=>{const dispose=run();if(typeof dispose==='function')disposers.push(dispose)}
-  const routes:any[]=[],scope={effect,connection:{requestRejection:()=>undefined},webServer:{register:(route:any)=>{routes.push(route);return()=>{}}}}
+  const routes:any[]=[],scope={effect,webServer:{register:(route:any)=>{routes.push(route);return()=>{}}}}
   const ctx:any={on(){},effect,provide(){},get(){},inject:(_deps:any,run:any)=>run(scope),logger:{warn:(m:string)=>warnings.push(m)},sessionController:{list:async()=>({items:[]}),state:async()=>({running:false,pendingInput:[]})},workspaceRegistry:{list:()=>[],archivedSessionIds:[]}}
   await apply(ctx)
   assert.equal(warnings.length,1);assert.match(warnings[0],/preferences unreadable, using defaults: EACCES/)

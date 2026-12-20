@@ -31,12 +31,17 @@ export const isolatedDataDirectory = __FIG_VERIFICATION_BUILD__ ? verificationDa
 // The home whose first-run step applies: the user's, or an isolated instance's own folder
 // when a test asks for the first-run step (FIG_DESKTOP_FIRST_RUN=1). Other isolated instances start in their own
 // synthetic workspace folder, so no real skills or instruction files are registered.
+/** Devices smokes only (tests/device-sessions-smoke.mjs): a stand-in ssh client for an isolated development Fig. */
+export const sshExecutable = (!__FIG_VERIFICATION_BUILD__ && developmentHost && isolatedDataDirectory && process.env.FIG_DESKTOP_SSH) || 'ssh'
 export const firstRunHome = isolatedDataDirectory ? (developmentHost && process.env.FIG_DESKTOP_FIRST_RUN === '1' ? isolatedDataDirectory : undefined) : homedir()
 /** The startup folder before persisted native choices apply; a missing default folder is created at launch. */
 export const defaultStartup = firstRunHome ? suggestedStartup(firstRunHome)
   : (!__FIG_VERIFICATION_BUILD__ && process.env.FIG_DESKTOP_WORKSPACE_DIR) || join(isolatedDataDirectory!, 'workspace')
 /** The DSH data folder before persisted native choices apply. */
 export const defaultDshHome = isolatedDataDirectory ? join(isolatedDataDirectory, 'dsh') : join(homedir(), '.fig')
+/** The team edition's data: one DSH home per team Profile under `profiles/`, beside the personal `~/.fig` (discussion
+ * 20261212-16, user 2026-12-14). Not inside `~/.fig`, which moves with the personal data folder. */
+export const teamDataRoot = isolatedDataDirectory ? join(isolatedDataDirectory, 'fig-cowork') : join(homedir(), '.fig-cowork')
 
 // A development build can run a DSH release under verification (FIG_DSH_CANDIDATE), installed from the candidate
 // lockfile scripts/dsh-verify.mjs writes (FIG_DSH_CANDIDATE_LOCK, a folder with package.json and package-lock.json).

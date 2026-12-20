@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
-// Only this preload imports page-contract, so the build inlines it rather than splitting a shared chunk.
+// Only this preload (with its dsh-devices.ts) imports page-contract, so the build inlines it rather than splitting a shared chunk.
 import { windowForegroundGlobal } from '../../harness/shared/page-contract'
+import { exposeDevices } from './dsh-devices'
 
 // The DSH page's native locale bridge (dsh-client-locale `__DSH_LOCALE__`): the page reads the system languages
 // and stored preference before it mounts, and reports each language it switches to.
@@ -24,6 +25,8 @@ contextBridge.exposeInMainWorld('__FIG_EDITION__', {
     return () => ipcRenderer.removeListener('fig:edition-changed', handler)
   }
 })
+// The user's other Macs and their Sessions (dsh-devices.ts).
+exposeDevices()
 contextBridge.exposeInMainWorld('__FIG_TEAM_FILES__', {
   pick: (defaultPath: unknown) => ipcRenderer.invoke('fig:dsh-team-pick-files', defaultPath)
 })

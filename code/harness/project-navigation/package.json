@@ -2,7 +2,7 @@
   "name": "@local/dsh-project-navigation",
   "version": "0.1.1",
   "private": true,
-  "description": "Project icons and colors, session status dots and recent sessions in the collapsed sidebar.",
+  "description": "Project icons and colors, session status dots and recent sessions in the collapsed sidebar; on the desktop, the sessions of your other Macs: in the sidebar, opened in place, and Settings > Devices.",
   "type": "module",
   "exports": {
     ".": "./index.js",
@@ -21,7 +21,8 @@
       "inject": [
         "@deepseek-ai/dsh-client-ui-workspace",
         "@deepseek-ai/dsh-client-ui-session",
-        "@deepseek-ai/dsh-client-ui-context-menu"
+        "@deepseek-ai/dsh-client-ui-context-menu",
+        "@deepseek-ai/dsh-client-ui-session-status"
       ]
     }
   }

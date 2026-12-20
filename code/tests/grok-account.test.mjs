@@ -219,7 +219,7 @@ test('the account route echoes only Fig\'s own messages, not upstream text namin
   const call = async account => {
     const req = Object.assign(Readable.from(['{}']), { url: '/fig-grok/account', method: 'POST' })
     let body
-    await accountRoute({ requestRejection: () => undefined }, req, { writeHead() {}, end(text) { body = JSON.parse(text) } }, account)
+    await accountRoute({ kind: 'page' }, req, { writeHead() {}, end(text) { body = JSON.parse(text) } }, account)
     return body.error.message
   }
   assert.equal(await call({ account: async () => { throw new Error('Grok CLI: sign in failed, token=synthetic-secret') } }),

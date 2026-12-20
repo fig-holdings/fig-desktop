@@ -1,10 +1,13 @@
 import type { MessageBoxOptions, OpenDialogOptions } from 'electron'
 import { tr } from './language'
-import { DirectoryError, existingDirectory, readWorkspaceRegistry, type Directories, type DirectoryKind, type DirectorySettings } from './directory-settings'
+import { DirectoryError, confirmedDirectory, contains, existingDirectory, readWorkspaceRegistry, type Directories, type DirectoryKind, type DirectorySettings } from './directory-settings'
 
 interface Dependencies {
   settings: DirectorySettings;
   current: Directories;
+  /** Set while a team Profile runs: its DSH data folder stays Fig's, and a startup folder overlapping the personal one is
+   * saved only once confirmed (discussion 20261212-16, 方案 v2). */
+  team?: {personalStartup: string};
   release: string;
   defaultWorkspace(): Promise<string | undefined>;
   idle(): Promise<boolean>;
@@ -56,12 +59,30 @@ async function applyAndRestart(deps: Dependencies, write: () => Promise<unknown>
 /** A pathless page gesture only opens native UI. All selected paths and confirmations remain native-owned. */
 export async function configureDirectory(kind: DirectoryKind, deps: Dependencies): Promise<void> {
   if (!deps.valid()) return
+  // The team Profile's data folder is kept by Fig: it goes to the Trash with the Profile when the member leaves.
+  if (deps.team && (kind === 'dshHome' || kind === 'restoreDshHome')) return
   if (!await deps.idle()) throw new DirectoryError('TASKS_RUNNING')
   const value = await deps.settings.read()
   const skills = kind === 'skillDirectory' || kind === 'clearSkillDirectory'
   const label = kind === 'startup' ? tr('启动目录', 'startup folder') : kind === 'defaultWorkspace' ? tr('DSH默认工作区', 'DSH default workspace') : skills ? tr('额外技能目录', 'extra skill folder') : tr('DSH数据目录', 'DSH data folder')
   const currentPath = kind === 'startup' ? deps.current.startup : kind === 'defaultWorkspace' ? await deps.defaultWorkspace()
-    : skills ? await deps.settings.readSkillDirectory() : deps.current.dshHome
+    : skills ? deps.current.skillDirectory ?? await deps.settings.readSkillDirectory() : deps.current.dshHome
+  if (kind === 'followStartup') {
+    if (!value.defaultWorkspace) return
+    const result = await deps.confirm({type: 'question', title: tr('跟随启动目录', 'Follow the Startup Folder'), message: tr('DSH默认工作区改回跟随启动目录并重启？', 'Make the DSH default workspace follow the startup folder again and restart?'),
+      detail: tr(`当前默认工作区：${value.defaultWorkspace}
+启动目录：${deps.current.startup}
+
+之后默认工作区跟随启动目录，改启动目录时一起变。原工作区及会话仍保留，不移动项目文件。Fig现在将重启。`,
+        `Current default workspace: ${value.defaultWorkspace}
+Startup folder: ${deps.current.startup}
+
+From then on the default workspace follows the startup folder and changes with it. The original workspace and its sessions are kept; project files are not moved. Fig will restart now.`),
+      buttons: [tr('改回并重启', 'Follow and Restart'), tr('取消', 'Cancel')], defaultId: 1, cancelId: 1, noLink: true})
+    if (result.response !== 0 || !deps.valid()) return
+    await applyAndRestart(deps, () => deps.settings.followStartup())
+    return
+  }
   if (kind === 'clearSkillDirectory') {
     if (currentPath === undefined) return
     const result = await deps.confirm({type: 'question', title: tr('清除额外技能目录', 'Clear Extra Skill Folder'), message: tr('不再加载额外技能目录并重启？', 'Stop loading the extra skill folder and restart?'),
@@ -82,13 +103,17 @@ export async function configureDirectory(kind: DirectoryKind, deps: Dependencies
     targetPath = result.filePaths[0]
   }
   if (!deps.valid()) return
-  const target = await existingDirectory(targetPath)
+  // Resolved once: the dialog shows this path, and the commit must find this same directory there (audit F-11).
+  const chosen = await confirmedDirectory(targetPath), target = chosen.path
   if (currentPath && target === await existingDirectory(currentPath).catch(() => undefined)) return
   if (kind === 'dshHome') await deps.settings.validateMigration(deps.current.dshHome, target)
   // Read-only, before the confirmation and before DSH stops: an unsupported release or format restarts nothing.
   if (kind === 'defaultWorkspace') await readWorkspaceRegistry(deps.current.dshHome, deps.release)
   const restoring = kind === 'restoreDshHome', migrating = kind === 'dshHome'
-  const warning = migrating || restoring
+  // A team startup folder that is, holds or sits in the personal one: the team project may collect its files once Cowork's
+  // sync is on (RV20, not yet running), so the person confirms that first.
+  const shared = deps.team && kind === 'startup' && (contains(target, deps.team.personalStartup) || contains(deps.team.personalStartup, target))
+  const warning = migrating || restoring || Boolean(shared)
   const result = await deps.confirm({
     type: warning ? 'warning' : 'question',
     title: restoring ? tr('恢复旧数据目录', 'Restore Old Data Folder') : tr('更改' + label, 'Change the ' + label),
@@ -97,12 +122,16 @@ export async function configureDirectory(kind: DirectoryKind, deps: Dependencies
       ? tr('旧目录保留的是迁移时的数据，迁移后新增的会话和设置不会自动同步回去。当前目录也会保留。恢复后将重启Fig。', 'The old folder holds the data as it was at migration; sessions and settings added since are not copied back. The current folder is kept too. Fig restarts after restoring.')
       : migrating
         ? tr('会先停止DSH，再复制并校验会话、登录和设置；完成后切换到新目录并重启Fig。旧目录保留供回退。复制失败或取消不会切换目录。请勿在迁移期间退出应用或断开磁盘。', 'DSH stops first, then sessions, sign-ins and settings are copied and checked; Fig then switches to the new folder and restarts. The old folder is kept for rollback. A failed or cancelled copy does not switch. Do not quit the app or disconnect the disk during migration.')
-        : kind === 'startup' ? tr('下次启动从新目录运行DSH。现有工作区和会话文件不会移动。Fig现在将重启。', 'DSH runs from the new folder from now on. Existing workspaces and session files are not moved. Fig will restart now.')
-          : skills ? tr('该目录中的技能将对所有会话和模型可用，与DSH自带的技能目录并列。不移动或修改任何文件。Fig现在将重启。', 'Skills in this folder become available to every session and model, alongside DSH\'s own skill folders. No files are moved or changed. Fig will restart now.')
-          : tr('新目录将成为DSH默认工作区。原工作区及会话仍保留，不移动项目文件。Fig现在将重启。', 'The new folder becomes the DSH default workspace. The original workspace and its sessions are kept; project files are not moved. Fig will restart now.')),
-    buttons: [restoring ? tr('恢复并重启', 'Restore and Restart') : migrating ? tr('迁移并重启', 'Migrate and Restart') : tr('保存并重启', 'Save and Restart'), tr('取消', 'Cancel')],
+        : kind === 'startup' ? (shared ? tr(`这个目录与个人模式的启动目录（${deps.team!.personalStartup}）相同或互相包含。同步开启后，此目录中的文件（如 log/、CURRENT.md）会汇总到团队项目。\n\n`, `This folder is, holds or sits in the personal mode's startup folder (${deps.team!.personalStartup}). Once sync is on, files in it (such as log/ and CURRENT.md) are collected into the team project.\n\n`) : '')
+          + (deps.team ? tr('只对协作模式生效，个人模式的启动目录不变。', 'Applies to the team mode only; the personal mode keeps its startup folder. ') : '') + (value.defaultWorkspace
+            ? tr('下次启动从新目录运行DSH；DSH默认工作区已单独设置，不随之改变。现有工作区和会话文件不会移动。Fig现在将重启。', 'DSH runs from the new folder from now on; the DSH default workspace was set separately and stays as it is. Existing workspaces and session files are not moved. Fig will restart now.')
+            : tr('下次启动从新目录运行DSH，DSH默认工作区跟随它。现有工作区和会话文件不会移动。Fig现在将重启。', 'DSH runs from the new folder from now on, and the DSH default workspace follows it. Existing workspaces and session files are not moved. Fig will restart now.'))
+          : skills ? (deps.team ? tr('只对协作模式生效，个人模式的额外技能目录不变。', 'Applies to the team mode only; the personal mode keeps its extra skill folder. ') : '') + tr('该目录中的技能将对所有会话和模型可用，与DSH自带的技能目录并列。不移动或修改任何文件。Fig现在将重启。', 'Skills in this folder become available to every session and model, alongside DSH\'s own skill folders. No files are moved or changed. Fig will restart now.')
+          : (deps.team ? tr('只对协作模式生效，个人模式的默认工作区不变。', 'Applies to the team mode only; the personal mode keeps its default workspace. ') : '')
+            + tr('新目录将成为DSH默认工作区，之后不再跟随启动目录，可用「跟随启动目录」改回。原工作区及会话仍保留，不移动项目文件。Fig现在将重启。', 'The new folder becomes the DSH default workspace and no longer follows the startup folder; 「Follow Startup Folder」 changes it back. The original workspace and its sessions are kept; project files are not moved. Fig will restart now.')),
+    buttons: [restoring ? tr('恢复并重启', 'Restore and Restart') : migrating ? tr('迁移并重启', 'Migrate and Restart') : shared ? tr('仍然使用并重启', 'Use It Anyway and Restart') : tr('保存并重启', 'Save and Restart'), tr('取消', 'Cancel')],
     defaultId: 1, cancelId: 1, noLink: true
   })
   if (result.response !== 0 || !deps.valid()) return
-  await applyAndRestart(deps, () => deps.settings.commit(kind, target, deps.current, deps.release), true)
+  await applyAndRestart(deps, () => deps.settings.commit(kind, chosen, deps.current, deps.release), true)
 }

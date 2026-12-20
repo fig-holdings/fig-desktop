@@ -16,23 +16,20 @@ export function apply(ctx) {
         handles.set(handle.agent.session.id, handle)
         ctx.permissionPresets.set(handle.agent.session, 'workspace-write')
         ctx.approval.setPolicy(handle.agent, 'never')
-        const toolSet = await ctx.tools.resolve({ agent: handle.agent, modelSelection: handle.agent.model.current(), signal: AbortSignal.timeout(30_000) })
-        try { return { id: handle.agent.session.id, tools: ctx.tools.schemas(handle.agent, toolSet) } }
-        finally { toolSet.dispose() }
+        // DSH 0.3: the entries the Agent's root offers it (tools.resolve and schemas() are gone).
+        const tools = ctx.tools.getAll(handle.agent).map(tool => ({ name: tool.name, description: tool.description }))
+        return { id: handle.agent.session.id, tools }
       },
       async call({ id, name, args, permission, requestContext }) {
         const agent = handles.get(id).agent
         if (permission) ctx.permissionPresets.set(agent.session, permission)
         const signal = AbortSignal.timeout(90_000)
-        const toolSet = await ctx.tools.resolve({ agent, modelSelection: agent.model.current(), signal })
-        try {
-          const execute = () => ctx.tools.execute({ agent, signal, toolSet, calls: [
-            { type: 'tool_call', id: randomUUID(), name, arguments: JSON.stringify(args ?? {}) }
-          ] })
-          if (!requestContext) return await execute()
-          agent.session.append('request/context', requestContext)
-          return await ctx.agents.withInitiator(agent, execute)
-        } finally { toolSet.dispose() }
+        const execute = () => ctx.tools.execute({ agent, signal, calls: [
+          { type: 'tool_call', id: randomUUID(), name, arguments: JSON.stringify(args ?? {}) }
+        ] })
+        if (!requestContext) return await execute()
+        agent.session.append('request/context', requestContext)
+        return await ctx.agents.withInitiator(agent, execute)
       },
       async close() {
         for (const handle of handles.values()) await handle.dispose()

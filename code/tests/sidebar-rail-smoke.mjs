@@ -69,7 +69,8 @@ try {
   // every panel is in the sidebar, so More holds 「自定义侧栏…」 alone, without DSH's plugin browse/create rows.
   await page.locator('[data-slot="sidebar"]').first().getByRole('button', { name: '更多', exact: true }).first().click()
   await page.locator('[data-fig-customize-sidebar]').waitFor()
-  assert.equal(await page.locator('[data-fig-panel-open]').count(), 0, 'No panel is folded by default')
+  assert.deepEqual(await page.locator('[data-fig-panel-open]').evaluateAll(nodes => nodes.map(node => node.getAttribute('data-fig-panel-open'))), ['schedules'],
+    'Only 自动化任务 is folded by default (shell foldedPanels, 2ad5c7a)')
   assert.equal(await page.getByText(/浏览更多插件|创建你的插件/).count(), 0, 'DSH\'s plugin rows are off')
   await page.locator('[data-fig-customize-sidebar]').click()
   assert.ok(await page.locator('[data-fig-panel-pin][data-pinned="true"]').count() >= 2, 'Each panel has a check, all on')

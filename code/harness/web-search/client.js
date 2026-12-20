@@ -48,7 +48,7 @@ window.__ModuleLoader__.load({
     return { inject: ['slots', 'locale'], apply(ctx) {
       install(ctx)
       ctx.slots.inject('settings.section', () => ctx.slots.register({
-        name: 'settings.section', id: 'fig-web-search', order: -7, label: () => t('title')
+        name: 'settings.section', id: 'fig-web-search', order: 13, label: () => t('title')
       }, Section))
     } }
   }

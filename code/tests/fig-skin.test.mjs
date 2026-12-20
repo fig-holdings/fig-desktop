@@ -19,7 +19,7 @@ test('settings open only the three fixed folders', async t => {
   const version = async () => verifiedDsh[0]
   const settings = settingsService({ home, startup: tmpdir(), open: async path => { opened.push(path) }, version })
   const { dsh, ...info } = await settings.info()
-  assert.deepEqual(info, { startup: tmpdir(), defaultWorkspace: workspace, dshHome: home, nodeVersion: process.version })
+  assert.deepEqual(info, { startup: tmpdir(), defaultWorkspace: workspace, dshHome: home, defaultWorkspaceFollows: true, nodeVersion: process.version })
   assert.equal(dsh.latest, undefined, 'no npm latest noted yet')
   await mkdir(join(home, 'fig'))
   await writeFile(join(home, 'fig/dsh-latest.json'), JSON.stringify({ latest: '9.9.9-rc.1' }))
@@ -47,7 +47,7 @@ test('the first-use workspace is claimed under the startup directory, and only f
   const asked = []
   const registry = { initializeDefault: async resolve => { asked.push(await resolve()); return { id: 'w' } } }
   assert.deepEqual(await claimDefaultWorkspace(registry, '/Users/x/Fig'), { id: 'w' })
-  assert.deepEqual(asked, ['/Users/x/Fig/default-workspace'])
+  assert.deepEqual(asked, ['/Users/x/Fig'], 'the startup directory itself (user 2026-12-14)')
   assert.equal(await claimDefaultWorkspace(registry, undefined), undefined, 'no startup directory, nothing claimed')
   assert.equal(await claimDefaultWorkspace({}, '/Users/x/Fig'), undefined, 'a DSH without the method')
   assert.equal(asked.length, 1)
@@ -80,14 +80,16 @@ test('figEditionSource: the desktop provider wraps the Electron bridge and refus
   await source.action('removeDevice')
   await assert.rejects(source.action('authorize'))
   assert.deepEqual(calls, ['removeDevice'])
-  assert.deepEqual(editionCapabilities(source), { switchEdition: true, signIn: true, signOut: true, removeDevice: true })
+  assert.deepEqual(editionCapabilities(source), { switchEdition: true, signIn: true, signOut: true, removeDevice: true, devPlugins: true })
 })
 
 test('figEditionSource: the account menu offers only what a source carries out', async () => {
   const { editionCapabilities } = await import('../harness/fig-skin/client-edition-source.js')
   // A cloud provider: sign-out through the gateway, no edition switch, no device.
-  assert.deepEqual(editionCapabilities({ actions: ['signOut'] }), { switchEdition: false, signIn: false, signOut: true, removeDevice: false })
-  assert.deepEqual(editionCapabilities({ actions: ['team'] }), { switchEdition: false, signIn: true, signOut: false, removeDevice: false })
-  assert.deepEqual(editionCapabilities(undefined), { switchEdition: false, signIn: false, signOut: false, removeDevice: false })
-  assert.deepEqual(editionCapabilities({ actions: 'signOut' }), { switchEdition: false, signIn: false, signOut: false, removeDevice: false })
+  assert.deepEqual(editionCapabilities({ actions: ['signOut'] }), { switchEdition: false, signIn: false, signOut: true, removeDevice: false, devPlugins: false })
+  assert.deepEqual(editionCapabilities({ actions: ['team'] }), { switchEdition: false, signIn: true, signOut: false, removeDevice: false, devPlugins: false })
+  assert.deepEqual(editionCapabilities(undefined), { switchEdition: false, signIn: false, signOut: false, removeDevice: false, devPlugins: false })
+  assert.deepEqual(editionCapabilities({ actions: 'signOut' }), { switchEdition: false, signIn: false, signOut: false, removeDevice: false, devPlugins: false })
+  // The 开发版插件 switch needs both of its actions (desktop only, NOTICE 2026-12-13).
+  assert.equal(editionCapabilities({ actions: ['devPluginsOn'] }).devPlugins, false)
 })

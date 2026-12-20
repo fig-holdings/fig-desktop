@@ -81,11 +81,13 @@ export interface NodeRuntime {
   environment: NodeJS.ProcessEnv
 }
 
+/** DSH 0.3's engines: `^24.22.3 || >=26.13.1` (22.x and 25.x are no longer supported). */
 export function supportsDsh(version: string): boolean {
   const match = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(version.trim())
   if (!match) return false
-  const major = Number(match[1])
-  return major >= 24 || (major === 22 && Number(match[2]) >= 19)
+  const [major, minor, patch] = match.slice(1).map(Number)
+  const atLeast = (m: number, p: number) => minor > m || (minor === m && patch >= p)
+  return (major === 24 && atLeast(22, 3)) || (major === 26 && atLeast(13, 1)) || major > 26
 }
 
 /** Locate a user's runtime without executing shell startup files. */
@@ -131,5 +133,5 @@ export async function findNodeRuntime(environment: NodeJS.ProcessEnv = process.e
       // A missing/broken candidate is skipped; all failures produce one actionable result below.
     }
   }
-  throw new Error(uiText('未找到可用的 Node.js / npm。请安装 Node.js 22.19+（22.x）或 24+，然后重试。', 'No usable Node.js / npm was found. Install Node.js 22.19+ (22.x) or 24+, then retry.'))
+  throw new Error(uiText('未找到可用的 Node.js / npm。请安装 Node.js 24.22.3+（24.x）或 26.13.1+，然后重试。', 'No usable Node.js / npm was found. Install Node.js 24.22.3+ (24.x) or 26.13.1+, then retry.'))
 }

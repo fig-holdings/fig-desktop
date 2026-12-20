@@ -1,0 +1,13 @@
+{
+  "name": "fig-plugin-kit",
+  "version": "0.1.1",
+  "private": true,
+  "type": "module",
+  "description": "Shared building blocks for business plugins on Fig: a left-panel page, an object summary index, key-value tables, and the packing step that puts them into a plugin package. Not a DSH plugin; Fig does not load it.",
+  "exports": {
+    "./client-panel.js": "./client-panel.js",
+    "./object-index.js": "./object-index.js",
+    "./kv-tables.js": "./kv-tables.js",
+    "./pack.mjs": "./pack.mjs"
+  }
+}

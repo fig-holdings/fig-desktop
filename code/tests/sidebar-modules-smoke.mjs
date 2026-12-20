@@ -30,7 +30,8 @@ try {
   const sidebar = page.locator('[data-slot="sidebar"]').first()
   // All currently pinned modules, including DSH and Fig contributions, not a hand-picked list.
   const modules = await sidebar.locator('button:has([data-slot="sidebar.panellist"])').evaluateAll(nodes => nodes.map(n => ({ label: n.getAttribute('aria-label') })))
-  assert.ok(modules.length >= 3, 'Discover all pinned module buttons')
+  // DSH 0.3 pins 任务动态 and 插件 by default; the rest sit in the sidebar's 更多 menu.
+  assert.ok(modules.length >= 2, 'Discover all pinned module buttons: ' + JSON.stringify(modules))
   for (const theme of ['light', 'dark']) {
     await sidebar.locator('[data-slot="settings.launcher"] button[data-signed-out]').click()
     await page.getByRole('menuitem', { name: '主题外观', exact: true }).hover()

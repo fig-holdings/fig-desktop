@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Composer Helpers",
-    "description": "Recall earlier messages with ↑/↓ in an empty composer, and a next-step hint after each turn."
+    "description": "After each turn the session's model suggests a next message, Tab fills it in. One small extra call per turn."
   }
 }

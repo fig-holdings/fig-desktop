@@ -35,3 +35,19 @@ test('default-off keeps member dependencies, and permission restores only previo
   await apply(true)
   assert.deepEqual((await readWebProfile(home))?.bundles, [official, 'member', fig, '@deepseek-ai/member-fixture', cowork])
 })
+
+test('audit F-9: with the market off, a selected package is turned off even when its name is outside Fig\'s pattern, and comes back when allowed', async t => {
+  const home = await tempDir(t, 'fig-team-market-')
+  const file = join(home, 'profiles', 'web', 'package.json')
+  await mkdir(join(home, 'profiles', 'web'), { recursive: true })
+  const fig = '@local/dsh-preview'
+  const dependencies = { 'a~b': 'file:/fixture/a~b', 'a-b': 'file:/fixture/a-b', [fig]: 'link:/fig' }
+  await writeFile(file, JSON.stringify({ dependencies, dsh: { profile: { bundles: ['a~b', fig, 'a-b'] } } }))
+  const apply = (allow: boolean) => applyTeamMarketPolicy(home, allow, new Set([fig]), new Map())
+  const closed = await apply(false)
+  assert.deepEqual((await readWebProfile(home))?.bundles, [fig], 'neither a~b nor a-b stays selected')
+  assert.deepEqual(closed.blocked, ['a~b', 'a-b'])
+  assert.deepEqual((await readWebProfile(home))?.dependencies, dependencies, 'the packages stay installed')
+  await apply(true)
+  assert.deepEqual((await readWebProfile(home))?.bundles, ['a~b', fig, 'a-b'], 'both come back, in their order')
+})

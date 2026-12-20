@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { parse } from 'yaml'
 import { cleanUp, isolatedProfile, launchFig, workbenchPage, until } from '../scripts/isolated-fig.mjs'
+import { withoutNextStepHint } from './helpers/fig-smoke.mjs'
 import { sessionEvents } from './helpers/session-events.mjs'
 import { evidenceRun, BlockedError, extraScenarioIds } from './helpers/verification-run.mjs'
 import { dshRuntimeRoot } from '../harness/shared/dsh-runtime.js'
@@ -211,8 +212,8 @@ const running = pattern => { try { return execFileSync('pgrep', ['-f', pattern])
 await mkdir(join(state.dshHome, 'fig'), { recursive: true })
 await mkdir(join(state.dshHome, 'fig/attention'), {recursive: true})
 await writeFile(join(state.dshHome, 'fig/attention/preferences.json'), JSON.stringify({schema: 1, notifications: false, dock: false}))
-await writeFile(join(state.dshHome, 'fig/next-step.json'), JSON.stringify({ enabled: false }))
   app = await launchFig(state.env)
+  await withoutNextStepHint(app)
   page = await workbenchPage(app)
   const rpc = async (endpoint, payload) => {
     const result = await page.evaluate(async ({ endpoint, payload }) => (await fetch('/handoff-probe/' + endpoint, {

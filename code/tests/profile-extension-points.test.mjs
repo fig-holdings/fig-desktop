@@ -66,7 +66,7 @@ test('Cloud Drive actions capture a verified file or folder and support explicit
 test('without a Profile from main the page sees a personal one with the default look', () => {
   const state = profileState(undefined)
   assert.equal(state.edition, 'personal')
-  assert.deepEqual(state.shell, { pluginMenuActions: false, pinnedPanels: undefined, activity: { views: true, figures: true, usage: true, filter: true, sessionGroups: true } })
+  assert.deepEqual(state.shell, { pluginMenuActions: false, pinnedPanels: undefined, foldedPanels: ['schedules'], activity: { views: true, figures: false, usage: true, filter: false, sessionGroups: true } })
   const given = { id: 'p', edition: 'team', dshGeneration: 2, shell: { pluginMenuActions: false }, plugins: [] }
   assert.deepEqual(profileState(given), given, 'a full Profile from main is kept as it is')
   // The cloud launch layer gives only who and where; the look, plugins and generation take the defaults.
@@ -193,7 +193,7 @@ test('task activity extension points: register, update, dispose, order and proje
 
 test('figActivity v2: read-only sessions and usage, empty without Fig\'s stores', () => {
   const bare = activityExtensions()
-  assert.equal(bare.version, 2)
+  assert.equal(bare.version, 3)
   assert.deepEqual(bare.sessions.get(), [])
   assert.equal(bare.usage.get(), null)
   const rows = [{ id: 's1' }], view = { cells: [] }, seen = []
@@ -204,6 +204,19 @@ test('figActivity v2: read-only sessions and usage, empty without Fig\'s stores'
   extensions.sessions.subscribe(() => {}); extensions.usage.subscribe(() => {})
   assert.equal(seen.length, 2)
   assert.equal('register' in extensions.sessions, false, 'Nothing to write through')
+})
+
+test('figActivity v3: plugin entries for 需你处理\'s own groups', () => {
+  const extensions = activityExtensions()
+  const handle = extensions.register({ kind: 'entries', id: 'audits', entries: [
+    { id: 'a1', group: 'pending', title: '成员服务审计', detail: '2 项待你确认', sessionId: 's1' },
+    { id: 'a2', group: 'running', title: '订单服务审计', detail: '审计中 · 第 1 轮' },
+    { id: 'bad', group: 'elsewhere', title: 'x' }, { group: 'pending', title: 'no id' }] })
+  assert.deepEqual(extensions.entries('pending').map(entry => entry.id), ['a1'])
+  assert.deepEqual(extensions.entries('running').map(entry => entry.id), ['a2'])
+  assert.deepEqual(extensions.entries('result'), [])
+  handle.dispose()
+  assert.deepEqual(extensions.entries('pending'), [])
 })
 
 test('figUi: a versioned set of tokens, icons and formatting; ui-kit is part of Fig and ships a bundle patch', () => {

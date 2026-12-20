@@ -13,14 +13,20 @@ test('brand adapter depends on public override and read-only session status',()=
  assert.match(source,/theme\.overrideTokens/);assert.match(source,/sessionStatus\.subscribe/)
  assert.match(source,/disposeTokens\(\)/);assert.match(source,/stopLabels\(\)/);assert.match(source,/stopButtons\(\)/)
 })
-test('dark keeps two surfaces and two text greys; light three surfaces and two text greys',()=>{
- for(const name of ['--dsw-alias-bg-layer-1','--dsw-alias-bg-layer-2','--dsw-specific-input-major'])assert.deepEqual(surfaceTokens[name],{light:'var(--dsw-static-neutral-bluish-00)',dark:'var(--dsw-specific-sidebar-fill)'})
- assert.equal(surfaceTokens['--dsw-alias-label-primary'].dark,'rgba(255, 255, 255, .95)')
- assert.equal(surfaceTokens['--dsw-alias-label-secondary'].dark,'rgba(255, 255, 255, .5)');assert.equal(surfaceTokens['--dsw-alias-label-tertiary'].dark,'rgba(255, 255, 255, .5)');assert.equal(surfaceTokens['--dsw-alias-label-caption'].dark,'rgba(255, 255, 255, .5)')
- assert.deepEqual(surfaceTokens['--dsw-alias-bg-base'],{light:'var(--dsw-static-neutral-bluish-60)',dark:'var(--dsw-static-neutral-bluish-950)'})
- for(const name of ['secondary','tertiary','caption'])assert.equal(surfaceTokens['--dsw-alias-label-'+name].light,'rgba(0, 0, 0, .6)')
- assert.equal(surfaceTokens['--dsw-alias-label-primary'].light,'rgba(0, 0, 0, .95)')
- assert.equal(Object.keys(surfaceTokens).length,8)
+test('neutrals follow the A-2 table: Cloud White light, Graphite dark with two surfaces and two text greys',()=>{
+ assert.equal(Object.keys(surfaceTokens).length,14)
+ assert.deepEqual(surfaceTokens['--dsw-specific-selector'],{light:'#E8EEF5',dark:'#303640'})
+ for(const name of ['--dsw-alias-bg-layer-1','--dsw-alias-bg-layer-2','--dsw-specific-input-major'])assert.deepEqual(surfaceTokens[name],{light:'#FFFFFF',dark:'#181B20'})
+ assert.deepEqual(surfaceTokens['--dsw-specific-sidebar-fill'],{light:'#EDF1F6',dark:'#181B20'})
+ assert.deepEqual(surfaceTokens['--dsw-alias-bg-base'],{light:'#F5F7FA',dark:'#121417'})
+ assert.deepEqual(surfaceTokens['--dsw-alias-interactive-bg-hover'],{light:'#E8EEF5',dark:'#303640'})
+ assert.deepEqual(surfaceTokens['--dsw-alias-border-l1'],{light:'#DFE5ECA8',dark:'#323841A8'})
+ assert.deepEqual(surfaceTokens['--dsw-alias-border-l2'],{light:'#DFE5EC',dark:'#323841'})
+ assert.deepEqual(surfaceTokens['--dsw-alias-border-l3'],{light:'#C6CEDA',dark:'#46505E'})
+ assert.deepEqual(surfaceTokens['--dsw-alias-label-primary'],{light:'#171D27',dark:'#F1F4F9'})
+ for(const name of ['secondary','tertiary','caption'])assert.deepEqual(surfaceTokens['--dsw-alias-label-'+name],{light:'#566477',dark:'#A8B4C5'})
+ for(const name of Object.keys(brandTokens))assert.ok(!(name in surfaceTokens),name+' stays a brand token')
+ assert.ok(!('--dsw-alias-label-primary-foreground' in surfaceTokens))
  assert.match(String(installBrand),/surfaceTokens/)
 })
 test('team and personal install identical theme tokens; only team installs the sliding pill',async()=>{
@@ -39,4 +45,19 @@ test('team and personal install identical theme tokens; only team installs the s
    assert.equal(root.has('data-fig-team'),edition==='team');dispose();assert.equal(root.has('data-fig-team'),false)
   }
  }finally{delete globalThis.document;delete globalThis.MutationObserver;delete globalThis.requestAnimationFrame;delete globalThis.cancelAnimationFrame;delete globalThis.ResizeObserver}
+})
+
+// Review 16 M8: the startup window (app/main/index.ts) and the renderer's canvas (app/renderer/style.css) copy the
+// workbench canvas fig-skin sets; a token change must reach them, or the window flashes another colour on start.
+test('the startup and renderer canvas match fig-skin\'s alias-bg-base', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const { light, dark } = surfaceTokens['--dsw-alias-bg-base']
+  const index = await readFile(new URL('../app/main/index.ts', import.meta.url), 'utf8')
+  const startup = index.match(/return dark \? '(#[0-9A-Fa-f]{6})' : '(#[0-9A-Fa-f]{6})'/)
+  assert.ok(startup, 'startupBackground in index.ts')
+  assert.deepEqual([startup[2], startup[1]].map(c => c.toUpperCase()), [light.toUpperCase(), dark.toUpperCase()])
+  const css = await readFile(new URL('../app/renderer/style.css', import.meta.url), 'utf8')
+  const canvas = css.match(/--canvas: light-dark\((#[0-9A-Fa-f]{6}), (#[0-9A-Fa-f]{6})\)/)
+  assert.ok(canvas, '--canvas in style.css')
+  assert.deepEqual([canvas[1], canvas[2]].map(c => c.toUpperCase()), [light.toUpperCase(), dark.toUpperCase()])
 })

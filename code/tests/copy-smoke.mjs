@@ -63,7 +63,7 @@ async function checkPath(page, locator, name, file, { dshMenu = false } = {}) {
     assert.ok(labels.includes('复制路径'), `${name}: menu ${labels.join(', ')}`)
   }
   const copied = await clipboardText()
-  assert.ok(copied.endsWith('/default-workspace/' + file) && existsSync(copied), `${name}: copied ${copied}`)
+  assert.ok(copied.endsWith('/workspace/' + file) && existsSync(copied), `${name}: copied ${copied}`)
   console.log(`PASS: ${name} → ${via}`, copied)
 }
 

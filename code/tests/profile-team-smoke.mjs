@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { cp, mkdir, readFile, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { cleanUp, isolatedProfile, launchFig, until, workbenchPage } from '../scripts/isolated-fig.mjs'
 
@@ -50,15 +50,28 @@ try {
   checks.push({ signedOutCoworkMenu: true })
 
   // The plugin's page half found Fig's shared services.
-  await until(async () => (await page.evaluate(() => window.__figSample?.figActivity)) === 2, { timeout: 30000 })
+  await until(async () => (await page.evaluate(() => window.__figSample?.figActivity)) === 3, { timeout: 30000 })
   checks.push({ services: await page.evaluate(() => ({ figUi: window.__figSample.figUi, figActivity: window.__figSample.figActivity })) })
+
+  // fig.sidebar.notice (fig-skin): a registered notice shows in a stack put right before DSH's sidebar foot, gets
+  // `wide`, and the stack goes when the last notice is withdrawn (review 15).
+  await page.evaluate(() => window.__figSample.setNotice(true))
+  const notice = page.locator('[data-fig-sidebar-notices] [data-sample-notice]')
+  await notice.waitFor({ timeout: 15000 })
+  assert.equal(await notice.getAttribute('data-sample-notice'), 'true')
+  assert.ok(await page.evaluate(() => /_footArea/.test(document.querySelector('[data-fig-sidebar-notices]')?.nextElementSibling?.className ?? '')), 'before the foot')
+  await shot('sidebar-notice')
+  await page.evaluate(() => window.__figSample.setNotice(false))
+  await until(async () => (await page.locator('[data-fig-sidebar-notices]').count()) === 0, { timeout: 10000 })
+  checks.push({ sidebarNotice: true })
 
   // The look both editions share: every panel shows in the sidebar, and More has no plugin rows and nothing folded.
   await sidebar().getByRole('button', { name: '任务动态', exact: true }).first().waitFor({ timeout: 30000 })
   await sidebar().getByRole('button', { name: 'Sample market', exact: true }).first().waitFor({ timeout: 15000 })
   await openMore()
   await page.locator('[data-fig-customize-sidebar]').waitFor()
-  assert.equal(await page.locator('[data-fig-panel-open]').count(), 0, 'Nothing is folded by default')
+  assert.deepEqual(await page.locator('[data-fig-panel-open]').evaluateAll(nodes => nodes.map(node => node.getAttribute('data-fig-panel-open'))), ['schedules'],
+    'Only 自动化任务 is folded by default (shell foldedPanels, 2ad5c7a)')
   assert.equal(await page.getByText(/浏览更多插件|创建你的插件|Browse more plugins|Create your plugin/).count(), 0, 'DSH\'s plugin rows are off')
   await shot('more-menu')
   checks.push({ teamLabel: true, allShown: true, pluginRowsHidden: true })
@@ -157,7 +170,8 @@ try {
   const workspaceId = registry.global?.defaultWorkspaceId ?? registry.global?.workspaceIds?.[0]
   assert.ok(workspaceId, 'A workspace to bind the task to')
   await page.evaluate(id => window.__figSample.setWorkspace(id), workspaceId)
-  await page.locator('button:has-text("默认工作区")').last().click()
+  // The picker button shows the default Workspace: the startup folder, titled by its name (0.1.149).
+  await page.locator(`button:has-text("${basename(state.documents)}")`).last().click()
   await page.getByText('我认领的任务').waitFor()
   await page.locator('[data-fig-picker-item="item-12"]').waitFor()
   assert.ok(await page.getByRole('menuitem').filter({ hasText: '#15 Cloud task' }).isDisabled(), 'A cloud-only task cannot be picked here')
@@ -174,8 +188,9 @@ try {
   const panel = page.locator('[data-fig-activity]')
   await panel.waitFor()
   assert.equal(await panel.locator('h1').first().textContent(), '任务动态', 'The name does not change by edition')
-  await panel.locator('[data-fig-activity-summary="sample-items"]').waitFor()
-  assert.match(await panel.locator('.fa-attention').textContent(), /2 work items/)
+  await panel.locator('[data-fig-activity-section="sample-top"]').waitFor()
+  // The figures row is off by default since 2026-12-09 (profileShellDefaults): the plugin's summary and count stay out.
+  assert.equal(await panel.locator('[data-fig-activity-summary="sample-items"], .fa-attention').count(), 0, 'No figures row by default')
   await panel.locator('[data-fig-activity-section="sample-top"]').waitFor()
   await panel.locator('[data-fig-activity-section="sample-bottom"]').waitFor()
   // The page index and one open block at a time in a team Profile.
@@ -191,10 +206,9 @@ try {
   await panel.locator('[data-fig-activity-section="sample-top"] .fa-fold').click()
   await panel.locator('[data-sample-top]').waitFor()
   checks.push({ singleBlock: true })
-  assert.equal(await panel.getByRole('option', { name: 'Team project' }).count(), 1)
-  await panel.getByLabel('筛选项目').selectOption('team-project-1')
-  assert.equal(await panel.locator('[data-sample-top]').getAttribute('data-sample-top'), 'team-project-1', 'Blocks receive the selected project')
-  await panel.getByLabel('筛选项目').selectOption('')
+  // The project filter is off by default too (profileShellDefaults, 2026-12-09); the third start turns it on and checks it.
+  assert.equal(await panel.getByLabel('筛选项目').count(), 0, 'No project filter by default')
+  assert.equal(await panel.locator('[data-sample-top]').getAttribute('data-sample-top'), '', 'Without the filter, blocks see no project')
   for (const theme of ['light', 'dark']) {
     await page.setViewportSize({ width: 1200, height: 1000 })
     await login.click()
@@ -215,6 +229,7 @@ try {
         pageBackground: getComputedStyle(node).backgroundColor, cardBackground: cardStyle?.backgroundColor, cardBorder: cardStyle?.borderTopColor, cardShadow: cardStyle?.boxShadow }
     })
     checks.push({ theme, surfaces })
+    assert.equal(surfaces.selector, surfaces.hover, theme + ' segmented track takes the hover colour')
     // The team sidebar's current item is one pill in the current theme’s hover colour.
     const pill = await page.evaluate(() => {
       const element = document.querySelector('[data-fig-nav-pill]'), active = document.querySelector('[data-fig-nav-pill-host] > [class*="_panelEntryActive"]')
@@ -222,15 +237,15 @@ try {
       return { hidden: element?.hidden, color: element && getComputedStyle(element).backgroundColor, entry: active && getComputedStyle(active).backgroundColor,
         aligned: Boolean(a && b && Math.abs(a.left - b.left) < 1 && Math.abs(a.top - b.top) < 1 && Math.abs(a.width - b.width) < 1 && Math.abs(a.height - b.height) < 1) }
     })
-    assert.deepEqual(pill, { hidden: false, color: theme === 'dark' ? 'rgba(255, 255, 255, 0.08)' : 'rgba(38, 49, 72, 0.06)', entry: 'rgba(0, 0, 0, 0)', aligned: true }, theme + ' nav pill')
+    assert.deepEqual(pill, { hidden: false, color: theme === 'dark' ? 'rgb(48, 54, 64)' : 'rgb(232, 238, 245)', entry: 'rgba(0, 0, 0, 0)', aligned: true }, theme + ' nav pill')
     checks.push({ theme, pill })
     if (theme === 'dark') {
-      assert.equal(surfaces.pageBackground, 'rgb(21, 21, 23)')
-      assert.equal(surfaces.cardBackground, 'rgb(27, 27, 28)')
-      assert.equal(surfaces.cardBorder, 'rgba(255, 255, 255, 0.12)')
+      assert.equal(surfaces.pageBackground, 'rgb(18, 20, 23)')
+      assert.equal(surfaces.cardBackground, 'rgb(24, 27, 32)')
+      assert.equal(surfaces.cardBorder, 'rgb(50, 56, 65)')
       assert.equal(surfaces.cardShadow, 'none')
     } else {
-      assert.equal(surfaces.base, '#f5f6f7', 'team light page')
+      assert.equal(surfaces.base, '#f5f7fa', 'team light page')
       assert.equal(surfaces.cardBackground, 'rgb(255, 255, 255)', 'team light cards')
       assert.doesNotMatch(surfaces.cardShadow ?? 'none', /rgba\(255, 255, 255/, 'light cards keep the border only')
     }
@@ -249,7 +264,8 @@ try {
     const a = element?.getBoundingClientRect(), b = active?.getBoundingClientRect()
     return { hidden: element?.hidden, moving: element?.getAnimations().length ?? 0, aligned: Boolean(a && b && Math.abs(a.top - b.top) < 1 && Math.abs(a.height - b.height) < 1) }
   })
-  await sidebar().getByRole('button', { name: '自动化任务', exact: true }).first().click()
+  // 自动化任务 is folded into More by default (2ad5c7a): slide to the plugin's own panel instead.
+  await sidebar().getByRole('button', { name: 'Sample market', exact: true }).first().click()
   const sliding = await pillState()
   assert.equal(sliding.moving, 1, 'The pill slides')
   await page.waitForTimeout(320)
@@ -266,9 +282,10 @@ try {
   checks.push({ pillSlides: true })
   await panel.locator('[data-fig-activity-view="sample-team"]').click()
   await panel.locator('[data-sample-team-view]').waitFor()
-  assert.equal(await panel.locator('.fa-overview').count(), 0, 'Another view replaces the panel\'s own content')
+  // The figures row is off by default, so the blocks stand for the panel's own content.
+  assert.equal(await panel.locator('.fa-block').count(), 0, 'Another view replaces the panel\'s own content')
   await panel.locator('[data-fig-activity-view="default"]').click()
-  await panel.locator('.fa-overview').waitFor()
+  await panel.locator('[data-fig-activity-section="sample-top"]').waitFor()
   checks.push({ activityExtensions: true, views: true })
 
   // A role change: the plugin withdraws its admin panel and its manage block.
@@ -303,17 +320,19 @@ try {
   assert.deepEqual(record.suspended, {}, 'The pause lasts one launch')
   await app.close(); app = undefined
 
-  // Third start, the team layout: Task activity's own parts off, and a pinned panel no
-  // plugin registers is skipped. Only the title, the index and the plugin's blocks remain.
+  // Third start, the team layout: Task activity's own views, usage and session groups off, and a pinned panel no
+  // plugin registers is skipped. The descriptor turns on the two parts that are off by default (figures, project filter),
+  // so the plugin's summary, attention count and project hand-over are checked here; only those, the title, the index
+  // and the plugin's blocks remain.
   // The descriptor says team itself: an edition chosen on the command line would take that edition's default look.
   const descriptor = JSON.parse(await readFile(join(state.dshHome, 'fig/profile.json'), 'utf8'))
   await writeFile(join(state.dshHome, 'fig/profile.json'), JSON.stringify({ ...descriptor, edition: 'team', shell: {
     pinnedPanels: ['fig-task-activity', 'sample-team-market', 'sample-team-admin', 'sample-ghost'],
-    activity: { views: false, figures: false, usage: false, filter: false, sessionGroups: false } } }))
+    activity: { views: false, figures: true, usage: false, filter: true, sessionGroups: false } } }))
   const { FIG_DESKTOP_DEV_EDITION, ...teamEnv } = state.env
   app = await launchFig(teamEnv)
   page = await workbenchPage(app)
-  await until(async () => (await page.evaluate(() => window.__figSample?.figActivity)) === 2, { timeout: 30000 })
+  await until(async () => (await page.evaluate(() => window.__figSample?.figActivity)) === 3, { timeout: 30000 })
   for (const name of ['任务动态', 'Sample market', 'Team admin']) await sidebar().getByRole('button', { name, exact: true }).first().waitFor({ timeout: 15000 })
   // The descriptor pins no Plugins panel, so it starts in More; the earlier per-Profile choice (shown) wins over that default.
   assert.equal(await sidebar().getByRole('button', { name: '插件', exact: true }).first().isVisible(), true, 'The user\'s own choice outlasts the descriptor\'s default')
@@ -324,8 +343,17 @@ try {
     index: [...node.querySelectorAll('[data-fig-activity-index]')].map(item => item.getAttribute('data-fig-activity-index')),
     own: ['.fa-overview', '.fa-tools', '.fa-views', '[data-fig-activity-block]'].filter(selector => node.querySelector(selector))
   }))
-  assert.deepEqual(layout, { index: ['sample-top', 'sample-bottom', 'sample-manage'], own: [] })
+  assert.deepEqual(layout, { index: ['sample-top', 'sample-bottom', 'sample-manage'], own: ['.fa-overview', '.fa-tools'] })
   await teamPanel.locator('[data-sample-top]').waitFor()
+  // The figures row, turned on by the descriptor, carries the plugin's summary and its needs-attention count.
+  await teamPanel.locator('[data-fig-activity-summary="sample-items"]').waitFor()
+  assert.match(await teamPanel.locator('.fa-attention').textContent(), /2 work items/)
+  // The project filter, turned on by the descriptor, lists the plugin's project and hands the choice to its blocks.
+  assert.equal(await teamPanel.getByRole('option', { name: 'Team project' }).count(), 1)
+  await teamPanel.getByLabel('筛选项目').selectOption('team-project-1')
+  assert.equal(await teamPanel.locator('[data-sample-top]').getAttribute('data-sample-top'), 'team-project-1', 'Blocks receive the selected project')
+  await teamPanel.getByLabel('筛选项目').selectOption('')
+  checks.push({ figuresAndFilterFromDescriptor: true })
   await shot('activity-team-layout')
   // A plugin's control at the heading's right end, after the index (§4.7); withdrawn, it leaves; narrow, it wraps.
   const heading = () => teamPanel.evaluate(node => {
@@ -358,10 +386,9 @@ try {
   }
   page = await workbenchPage(app)
   await sidebar().getByRole('button', { name: '任务动态', exact: true }).first().click({ timeout: 30000 })
-  const businessStopped = page.locator('[data-fig-activity-group-stopped="sample/tasks"]')
-  await businessStopped.waitFor({ timeout: 15000 })
-  assert.match(await businessStopped.textContent(), /业务插件 tasks 已停用：missing-module-0\.1\.0\.tgz 未通过（找不到插件包文件）/)
-  await until(async () => (await page.evaluate(() => window.__figSample?.figActivity)) === 2, { timeout: 30000 })
+  await until(async () => (await page.evaluate(() => window.__figSample?.figActivity)) === 3, { timeout: 30000 })
+  // A team Profile's plugin states stay off Task activity: Cowork tells them in its bell (Cowork #136, user 2026-12-15).
+  assert.equal(await page.locator('[data-fig-activity-group-stopped]').count(), 0, 'no plugin state line on Task activity')
   await sidebar().getByRole('button', { name: '插件', exact: true }).first().click()
   await page.getByRole('tab', { name: '协作版插件', exact: true }).click()
   await page.locator('[data-fig-team-bundle="base"][data-fig-team-bundle-on="true"]').waitFor({ timeout: 10000 })
@@ -384,16 +411,16 @@ try {
   const businessManifest = JSON.parse(await readFile(join(businessSample, 'package.json'), 'utf8'))
   await writeFile(join(businessSample, 'package.json'), JSON.stringify({ ...businessManifest, figCowork: { group: 'sample', layer: 'business', plugin: 'tasks', pluginTitle: '任务协作' } }))
   await writeFile(join(state.dshHome, 'fig/profile.json'), JSON.stringify({ ...teamDescriptor, plugins: [{ source: businessSample, required: true, group: 'sample', plugin: 'tasks' }],
-    teamPlugins: { tasks: { active: false, off: 'platform', platformOff: { kind: 'security', reason: '依赖漏洞排查中', at: '2026-11-24T08:00:00Z' } } } }))
+    teamPlugins: { tasks: { active: false, off: 'platform', platformOff: { kind: 'security', reason: '依赖漏洞排查中', at: '2026-11-24T08:00:00Z' } },
+      audit_scan: { active: false, off: 'unsubscribed' } } }))
   {
     const { FIG_DESKTOP_DEV_PLUGINS, ...pausedEnv } = teamEnv
     app = await launchFig(pausedEnv)
   }
   page = await workbenchPage(app)
   await sidebar().getByRole('button', { name: '任务动态', exact: true }).first().click({ timeout: 30000 })
-  const pausedLine = page.locator('[data-fig-activity-group-stopped="sample/tasks"]')
-  await pausedLine.waitFor({ timeout: 15000 })
-  assert.equal(await pausedLine.textContent(), '平台因安全问题暂停了业务插件 任务协作：依赖漏洞排查中')
+  await page.locator('[data-fig-activity]').waitFor({ timeout: 15000 })
+  assert.equal(await page.locator('[data-fig-activity-group-stopped]').count(), 0, 'neither the paused nor the unsubscribed plugin is a line on Task activity')
   assert.equal(await page.evaluate(() => window.__figSample), undefined, 'A paused business plugin is not loaded')
   assert.equal(await page.locator('[data-fig-required-notice]').count(), 0, 'and it is not a failed required plugin')
   await sidebar().getByRole('button', { name: '插件', exact: true }).first().click()
@@ -401,6 +428,9 @@ try {
   const pausedCard = page.locator('[data-fig-team-bundle="tasks"][data-fig-team-bundle-on="false"]')
   await pausedCard.waitFor({ timeout: 10000 })
   assert.match(await pausedCard.textContent(), /^任务协作业务插件组织下发平台已暂停.*平台因安全问题暂停了业务插件 任务协作：依赖漏洞排查中$/)
+  assert.equal(await pausedCard.locator('.fig-team-reason[role="alert"]').count(), 1, 'a paused plugin is still an alert on its card')
+  // Not subscribed (audit_scan) shows a card only in a Fig Cowork managed Profile, which this sample group is not; its
+  // grey note (Cowork #136) is covered by team-edition-layers.test.mjs.
   await shot('team-plugins-platform-paused')
   checks.push({ platformPaused: true })
   await app.close(); app = undefined
@@ -413,9 +443,8 @@ try {
   app = await launchFig(groupEnv)
   page = await workbenchPage(app)
   await sidebar().getByRole('button', { name: '任务动态', exact: true }).first().click({ timeout: 30000 })
-  const stopped = page.locator('[data-fig-activity-group-stopped="sample"]')
-  await stopped.waitFor({ timeout: 15000 })
-  assert.match(await stopped.textContent(), /插件组 sample 已停用：missing-module-0\.1\.0\.tgz 未通过（找不到插件包文件）/)
+  await page.locator('[data-fig-activity]').waitFor({ timeout: 15000 })
+  assert.equal(await page.locator('[data-fig-activity-group-stopped]').count(), 0, 'the base layer failure is told at the sidebar foot, not on Task activity')
   assert.equal(await page.evaluate(() => window.__figSample), undefined, 'No package of the stopped group runs')
   await page.locator('[data-fig-required-notice]').click()
   await page.getByRole('dialog').getByText(/插件组 sample 已停用/).first().waitFor()

@@ -39,6 +39,11 @@ export function apply(ctx) {
     prefix: '/handoff-probe',
     failure: error => ({ code: typeof error.code === 'string' ? error.code : 'PROBE', message: String(error.stack ?? error) }),
     endpoints: {
+      async archiveFixture({ id }) {
+        await ctx.get('workspaceRegistry').archiveSession(id, { stopActivity: true })
+        return true
+      },
+      forgeFixture() { return { forge: !!ctx.get('forge'), worktree: !!ctx.get('worktree') } },
       goalState({id, disarm}) {
         const goals = ctx.get('goals'), current = agent(id)
         if (disarm) goals.disarm(current)
@@ -88,13 +93,10 @@ export function apply(ctx) {
       async call({ id, name, args, timeoutMs = 60000 }) {
         const parent = agent(id)
         const signal = AbortSignal.timeout(Number.isInteger(timeoutMs) && timeoutMs >= 1000 && timeoutMs <= 180000 ? timeoutMs : 60000)
-        const toolSet = await ctx.tools.resolve({ agent: parent, modelSelection: parent.model.current(), signal })
-        try {
-          const result = await ctx.tools.execute({ agent: parent, signal, toolSet, calls: [
-            { type: 'tool_call', id: randomUUID(), name, arguments: JSON.stringify(args ?? {}) }
-          ] })
-          return result.results[0]
-        } finally { toolSet.dispose() }
+        const result = await ctx.tools.execute({ agent: parent, signal, calls: [
+          { type: 'tool_call', id: randomUUID(), name, arguments: JSON.stringify(args ?? {}) }
+        ] })
+        return result.results[0]
       },
       inspect({ id }) {
         const child = agent(id)

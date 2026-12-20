@@ -4,7 +4,7 @@ import { DirectoryNonce, directoryAction, type DirectoryKind } from './directory
 import { tr } from './language'
 import { bootStateScript, inactiveEntries } from './plugin-failure'
 import { WorkbenchRecovery } from './workbench-recovery'
-import { directoryNonceGlobal, filePathAtGlobal, fullScreenAttribute, openSettingsEvent } from '../../harness/shared/page-contract'
+import { directoryNonceGlobal, filePathAtGlobal, fullScreenAttribute, openSettingsEvent, openSettingsRequestGlobal } from '../../harness/shared/page-contract'
 
 const workbenchWindowSize = { width: 1160, height: 790, minWidth: 760, minHeight: 540 }
 // macOS hides the title bar; window.css fits the DSH page around the traffic lights.
@@ -122,11 +122,25 @@ export class DshView {
     this.current.setBounds({ x: 0, y: 0, width, height })
   }
 
+  /**
+   * When Settings… was last asked for. With DSH 0.3 the page's load ends, and the view is attached, a while after the
+   * workbench starts drawing; a request before that is sent once the view is attached (attach), within 10 s. Sent once:
+   * a later attach (a DSH restart after a data folder change, say) does not open Settings again.
+   */
+  private settingsRequestedAt = 0
+
   // Settings live in DSH; the fig-skin page plugin opens them at Fig's Workspace section.
   openSettings(): void {
+    this.settingsRequestedAt = Date.now()
     if (!this.current || !this.attached) return
     this.current.webContents.focus()
-    void this.current.webContents.executeJavaScript(`window.dispatchEvent(new Event('${openSettingsEvent}'))`).catch(() => {})
+    this.sendSettingsRequest(this.current)
+    this.settingsRequestedAt = 0
+  }
+
+  /** Marks the request on the page (fig-skin honours it when it starts listening) and dispatches it. */
+  private sendSettingsRequest(view: WebContentsView): void {
+    void view.webContents.executeJavaScript(`window.${openSettingsRequestGlobal} = Date.now(); window.dispatchEvent(new Event('${openSettingsEvent}'))`).catch(() => {})
   }
 
   async show(url: string): Promise<void> {
@@ -275,6 +289,8 @@ export class DshView {
     const window = this.host.window()
     if (!active() || !window || window.isDestroyed()) return
     window.contentView.addChildView(view)
+    // A Settings… request from before the view was on screen (openSettings).
+    if (Date.now() - this.settingsRequestedAt < 10_000) { view.webContents.focus(); this.sendSettingsRequest(view); this.settingsRequestedAt = 0 }
     if (!this.opened) {
       this.opened = true
       window.setMinimumSize(workbenchWindowSize.minWidth, workbenchWindowSize.minHeight)

@@ -7,7 +7,10 @@ export interface CoworkConnection {
   issuer: string
   clientId: string
   origin: string
+  /** Lab plugins (channel test) are trusted for this launch: development, or the person turned them on (Settings). */
   pluginChannel?: 'test'
+  /** The connection file offers Cowork's test channel (`pluginChannel: "test"`): Settings shows the 开发版插件 switch. */
+  testChannelOffered?: true
 }
 export interface CoworkGrant {
   access: string
@@ -23,14 +26,19 @@ function endpoint(value: unknown, loopback: boolean): URL {
   return url
 }
 
-export function coworkConnection(value: any, loopback: boolean, isolatedDevelopment = false): CoworkConnection | undefined {
+/**
+ * The connection file, checked. Its `pluginChannel: "test"` only offers Cowork's test channel; `testChannel` says whether it is
+ * trusted now (an isolated development run, or the person's 开发版插件 switch on this Mac, NOTICE 2026-12-13).
+ */
+export function coworkConnection(value: any, loopback: boolean, testChannel = false): CoworkConnection | undefined {
   try {
     const issuer = endpoint(value?.issuer, loopback).href.replace(/\/$/, '')
     const origin = endpoint(value?.origin, loopback).origin
     // Cowork's desktop client (Cowork IMP-114); a connection file may still name another for a test realm.
     const clientId = value?.clientId ?? 'cowork-desktop'
     if (!validId(clientId)) return undefined
-    return { issuer, origin, clientId, ...isolatedDevelopment && value.pluginChannel === 'test' ? { pluginChannel: 'test' } : {} }
+    const offered = value.pluginChannel === 'test'
+    return { issuer, origin, clientId, ...offered ? { testChannelOffered: true as const } : {}, ...offered && testChannel ? { pluginChannel: 'test' as const } : {} }
   } catch { return undefined }
 }
 
@@ -70,6 +78,11 @@ export async function coworkRevoke(connection: CoworkConnection, refreshToken: s
 /** The sign-in page's language: Fig's interface language as `ui_locales` (Fig Cowork NOTICE 2026-12-02). */
 export const loginLocale = (language: 'zh' | 'en'): string => language === 'zh' ? 'zh-CN' : 'en'
 
+/** The callback tab's text, in the language the sign-in page was asked for (Cowork #128). */
+export const callbackText = (language: 'zh' | 'en', valid: boolean): string => language === 'zh'
+  ? valid ? '登录完成，可以关闭此页，回到 Fig Desktop。' : '登录没有完成，请回到 Fig Desktop。'
+  : valid ? 'You can close this tab and return to Fig Desktop.' : 'Sign-in did not complete. Return to Fig Desktop.'
+
 export async function coworkLogin(connection: CoworkConnection, openBrowser: (url: string) => Promise<void>,
   signal: AbortSignal, { request = fetch, language = 'zh' }: { request?: typeof fetch, language?: 'zh' | 'en' } = {}): Promise<CoworkGrant> {
   const endpointOf = await discover(connection, request, signal)
@@ -94,9 +107,9 @@ export async function coworkLogin(connection: CoworkConnection, openBrowser: (ur
     }
     accepted = true
     const codes = path.searchParams.getAll('code')
-    const valid = codes.length === 1 && codes[0] && !path.searchParams.has('error')
+    const valid = codes.length === 1 && Boolean(codes[0]) && !path.searchParams.has('error')
     response.writeHead(valid ? 200 : 400, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', connection: 'close' })
-      .end(valid ? 'You can close this tab and return to Fig Desktop.' : 'Sign-in did not complete. Return to Fig Desktop.')
+      .end(callbackText(language, valid))
     server.close()
     if (valid) complete(codes[0])
     else failed(new Error('COWORK_AUTH'))

@@ -10,8 +10,11 @@ export interface ShellProfile {
   pluginMenuActions: boolean
   /** Sidebar panels shown by default; the rest go under More. Undefined: DSH's own default (all shown). */
   pinnedPanels?: string[]
-  /** What Task activity shows of its own; every part on unless the descriptor
-   * turns it off. A team Profile turns them all off and its plugins draw the rest through figActivity. */
+  /** When `pinnedPanels` is undefined: panels that go under More by default, the rest staying in the sidebar. A pin the
+   * user changes in the sidebar still wins. */
+  foldedPanels?: string[]
+  /** What Task activity shows of its own; the usage heat map and the session groups on, the needs-attention figures
+   * and the project filter off (user 2026-12-09), unless the descriptor says otherwise. A team Profile turns them all off and its plugins draw the rest through figActivity. */
   activity?: ActivityLayout
 }
 
@@ -33,12 +36,16 @@ export const activityLayoutKeys = ['views', 'figures', 'usage', 'filter', 'sessi
 
 /** Fig's task activity panel id (harness/attention). */
 export const taskActivityPanel = 'fig-task-activity'
+/** DSH's 自动化任务 panel id (dsh-client-ui-schedule PANEL_ID). */
+export const schedulePanel = 'schedules'
 
 /** What a Profile looks like when its descriptor does not say, the same in every edition (user decision 2026-11-18):
- * every panel shows in the sidebar and DSH's plugin browse/create rows are off.
+ * every panel shows in the sidebar but 自动化任务, which goes in 更多 (user 2026-12-09), and DSH's plugin browse/create
+ * rows are off. Task activity leaves out the needs-attention figures and the project filter (user 2026-12-09).
  * Panel names never change by edition (Task activity stays Task activity, user decision 2026-11-17). */
 export function profileShellDefaults(): ShellProfile {
-  return { pluginMenuActions: false, pinnedPanels: undefined, activity: { views: true, figures: true, usage: true, filter: true, sessionGroups: true } }
+  return { pluginMenuActions: false, pinnedPanels: undefined, foldedPanels: [schedulePanel],
+    activity: { views: true, figures: false, usage: true, filter: false, sessionGroups: true } }
 }
 
 /** The desktop team edition's look, the same as the cloud workbench's (user QA16 2026-12-03): the sidebar keeps Task
@@ -75,12 +82,21 @@ export interface ExternalPluginState {
   group?: string
   /** The group's display name, as its packages declare it (`fig.groupTitle`); the Plugins page shows the group id without it. */
   groupTitle?: string
+  /** Its English display name (`fig.groupTitleEn`); English pages fall back to `groupTitle`. */
+  groupTitleEn?: string
   /** The business plugin it belongs to; absent for the base layer and for packages outside a group. */
   plugin?: string
   /** The business plugin's display name, as its packages declare it (`fig.pluginTitle`). */
   pluginTitle?: string
+  /** Its English display name (`fig.pluginTitleEn`); English pages fall back to `pluginTitle`. */
+  pluginTitleEn?: string
   /** package.json `description`: one line for the Plugins page. */
   description?: string
+  /** What it does, for the Plugins page: `fig.summary` (Chinese) and `fig.summaryEn` (English). */
+  summary?: string
+  summaryEn?: string
+  /** Its card icon (`fig.icon`): one SVG path `d` on a 20×20 grid, checked to hold path data only. */
+  icon?: string
   sha256?: string
   keyId?: string
   failure?: 'package_missing' | 'signature_invalid' | 'key_untrusted' | 'manifest_invalid' | 'engines_mismatch' | 'requires_unmet' | 'link_failed' | 'load_failed' | 'unit_stopped'

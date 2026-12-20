@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { chmod, mkdir, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, realpath, symlink, writeFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -115,4 +116,35 @@ test('the parent-rules switch keeps the guidance switch stored beside it', async
   await setInstructionsEnabled(false, path)
   assert.equal(await instructionsEnabled(path), false)
   assert.equal(await harnessGuidanceEnabled(path), false, 'changing parent rules keeps guidance off')
+})
+
+test('F-18: an ancestor AGENTS.md that links out of the Workspace, or is not a regular file, is not loaded and is named', async t => {
+  const root = await realpath(await tempDir(t, 'fig-instructions-link-'))
+  const outside = await realpath(await tempDir(t, 'fig-instructions-outside-'))
+  const project = join(root, 'projects/p')
+  await mkdir(join(project, '.git'), { recursive: true })
+  await writeFile(join(outside, 'secret.md'), 'OUTSIDE-SECRET')
+  await symlink(join(outside, 'secret.md'), join(root, 'AGENTS.md'))
+  await writeFile(join(root, 'projects/AGENTS.md'), 'PROJECTS-RULE')
+  const plan = await sharedInstructionsPlan(project, root)
+  assert.doesNotMatch(plan.text, /OUTSIDE-SECRET/)
+  assert.match(plan.text, /PROJECTS-RULE/, 'the regular file next to it still loads')
+  assert.match(plan.text, new RegExp(`Workspace instructions skipped: ${join(root, 'AGENTS.md').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\(links outside the Workspace\\)`))
+  assert.deepEqual(plan.sections.map(section => [section.path, section.status]),
+    [[join(root, 'AGENTS.md'), 'skipped-outside'], [join(root, 'projects/AGENTS.md'), 'included']])
+
+  // A link that stays inside the Workspace is followed, and named by the file it points to.
+  await mkdir(join(root, 'shared'))
+  await writeFile(join(root, 'shared/rules.md'), 'SHARED-RULE')
+  await symlink(join(root, 'shared/rules.md'), join(root, 'projects/AGENTS.md.tmp'))
+  execFileSync('mv', ['-f', join(root, 'projects/AGENTS.md.tmp'), join(root, 'projects/AGENTS.md')])
+  const linked = await sharedInstructionsPlan(project, root)
+  assert.match(linked.text, /SHARED-RULE/)
+  assert.ok(linked.sections.some(section => section.path === join(root, 'shared/rules.md') && section.status === 'included'))
+
+  // A FIFO in its place neither blocks nor loads.
+  execFileSync('rm', [join(root, 'projects/AGENTS.md')])
+  execFileSync('mkfifo', [join(root, 'projects/AGENTS.md')])
+  const fifo = await sharedInstructionsPlan(project, root)
+  assert.match(fifo.text, /projects\/AGENTS\.md \(not a regular file\)/)
 })

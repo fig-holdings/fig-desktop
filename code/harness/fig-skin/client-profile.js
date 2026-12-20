@@ -30,11 +30,13 @@ export function profileStore() {
     /** The Profile, or undefined until it is read. */
     getSnapshot: () => state,
     subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
-    /** Whether a panel shows in the sidebar: the user's choice, else the Profile's default; undefined: DSH decides. */
+    /** Whether a panel shows in the sidebar: the user's choice, else the Profile's default (its pinned list, else its
+     * folded list); undefined: DSH decides. */
     pinned(id) {
       if (!state) return undefined
       if (typeof pins[id] === 'boolean') return pins[id]
-      return state.shell.pinnedPanels ? state.shell.pinnedPanels.includes(id) : undefined
+      if (state.shell.pinnedPanels) return state.shell.pinnedPanels.includes(id)
+      return state.shell.foldedPanels?.includes(id) ? false : undefined
     },
     async setPinned(id, pinned) {
       pins = { ...pins, [id]: pinned }

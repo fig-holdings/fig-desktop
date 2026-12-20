@@ -18,8 +18,13 @@ try {
   const probe = (e, p) => rpc('/handoff-probe', e, p)
   const {id} = await probe('parent', {workspacePath: project, cwd: project, preset: 'workspace-write', title: 'Synthetic rules fixture'})
   await probe('followup', {id, text: 'Initialize local fixture; no real model.'})
-  if (!await page.getByText('Synthetic rules fixture', {exact: true}).isVisible().catch(() => false)) await page.getByText('probe', {exact: true}).first().click()
-  await page.getByText('Synthetic rules fixture', {exact: true}).first().click()
+  // Opened by id: DSH 0.3's session tree re-lays its rows while the session list settles, so a click on the row title
+  // can land on the tree or on a row being replaced.
+  // The page learns the probe's session a moment after the Host creates it; open it once the page knows it.
+  await until(() => page.evaluate(id => typeof window.__figAttentionNavigate === 'function'
+    && window.__figAttentionNavigate({sessionId: id, navigationId: 'synthetic-rules', eventIdentity: 'synthetic'}).then(r => r.accepted, () => false), id),
+  {timeout: 15000, message: 'rules fixture session did not open'})
+  await page.locator(`[data-slot="main.conversation"] [data-conversation-session="${id}"]`).waitFor()
   const info = () => rpc('/fig-rule-sources', 'info', {sessionId: id})
   const wait = fn => until(fn, {timeout: 15000, message: 'rules fixture timeout'})
   await wait(async () => (await info()).status === 'matching')

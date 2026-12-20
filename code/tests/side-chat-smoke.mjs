@@ -42,7 +42,11 @@ try {
   app = await launchFig(env)
   page = await workbenchPage(app)
   const { id: main, workspaceId } = await probe('parent', { workspacePath: workspace, cwd, preset: 'workspace-write', route: model, title: 'side probe' })
-  await page.evaluate(id => window.__figAttentionNavigate({ sessionId: id, navigationId: 'side-chat-smoke', eventIdentity: 'synthetic' }), main)
+  // The probe creates the session on the Host; the page learns of it a moment later, and until then opening it throws
+  // (sessions.retain: unknown session). Retry as Fig's own notification navigation does (app/main/attention.ts).
+  // DSH 0.3 loads page plugins after the workbench shows, so the hook itself may not exist yet either.
+  await until(() => page.evaluate(id => typeof window.__figAttentionNavigate === 'function' && window.__figAttentionNavigate({ sessionId: id, navigationId: 'side-chat-smoke', eventIdentity: 'synthetic' })
+    .then(ack => ack.accepted, () => false), main), { timeout: 15000 })
   const mainEditor = page.locator('[data-slot="main.conversation"] [data-lexical-editor="true"]').first()
   await mainEditor.waitFor({ timeout: 30000 })
   await mainMessage(main, 'MAIN-QUESTION-1', 'MAIN-ANSWER-1')
@@ -125,6 +129,9 @@ try {
   await page.screenshot({ path: join(evidence, 'smoke-send-rejected.png') })
   await probe('cancel', { id: main })
   await until(async () => !(await probe('state', { id: main })).running)
+  // From DSH 0.3 stopping keeps queued messages; send refuses while any wait (MAIN_QUEUE_NOT_EMPTY), so withdraw them.
+  for (const item of (await probe('state', { id: main })).queue ?? []) await probe('updateQueue', { id: main, itemId: item.id, action: { kind: 'remove' } })
+  await until(async () => !(await probe('state', { id: main })).queue?.length)
   await probe('hold', { id: main })
   let sends = 0
   const countSend = request => {if (request.url().endsWith('/fig-side-chat/send')) sends++}

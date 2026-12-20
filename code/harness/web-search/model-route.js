@@ -1,6 +1,7 @@
 import { fromDsh } from '../shared/dsh-plugin.js'
 import { piModuleLoader } from '../shared/pi-ai.js'
 import { nativeSearch, unsupportedSearch } from '../shared/native-search.js'
+import { deepseekConfigured } from './deepseek-auth.js'
 
 const catalogs = new Map([['openai', 'OPENAI_MODELS'], ['xai', 'XAI_MODELS'], ['anthropic', 'ANTHROPIC_MODELS'],
   ['google', 'GOOGLE_MODELS']])
@@ -22,19 +23,21 @@ export async function searchModelRoute(ctx, route, request, signal) {
   if (!profile || entry.error) throw unsupportedSearch()
 
   if (provider === 'deepseek-official' || provider === 'deepseek-account') {
-    const { resolveDeepSeekAccountToken, resolveDeepSeekApiKey, resolveAdapterOptions } = await fromDsh('@deepseek-ai/dsh-llm-deepseek')
+    const { resolveAdapterOptions } = await fromDsh('@deepseek-ai/dsh-llm-deepseek')
     const { launchEnvironmentOf } = await fromDsh('@deepseek-ai/dsh-launch-environment')
     const { DeepSeekSearchProvider, DEEPSEEK_DEFAULT_API_VERSION, DEEPSEEK_DEFAULT_MAX_TOKENS,
       DEEPSEEK_DEFAULT_MAX_USES } = await fromDsh('@deepseek-ai/dsh-web-search-deepseek')
     const root = resolveAdapterOptions({ baseURL: profile.baseURL }, launchEnvironmentOf(ctx)).baseURL.replace(/\/+$/, '')
     const baseURL = root.endsWith('/v1') ? root : root + '/v1'
-    const account = provider === 'deepseek-account'
-    const key = account ? await resolveDeepSeekAccountToken(ctx, baseURL + '/messages')
-      : await resolveDeepSeekApiKey(ctx, profile.apiKeyEnv ?? 'DEEPSEEK_API_KEY')
-    if (!key) throw unsupportedSearch()
+    // The conversation's own credential only: the account sign-in on the account route, the route's API key otherwise.
+    const kind = provider === 'deepseek-account' ? 'account' : 'api-key'
+    const authRequest = endpoint => ({ consumer: 'fig-web-search', accepts: [kind], billing: kind, route: provider,
+      destination: { url: endpoint }, apiKeyHeaders: ['x-api-key', 'authorization'],
+      ...(kind === 'api-key' ? { connections: { 'api-key': { baseURL, reference: profile.apiKeyEnv ?? 'DEEPSEEK_API_KEY' } } } : {}) })
+    if (!await deepseekConfigured(ctx, authRequest(baseURL + '/messages'))) throw unsupportedSearch()
     return new DeepSeekSearchProvider(() => ({ baseURL, model, apiVersion: DEEPSEEK_DEFAULT_API_VERSION,
       maxTokens: DEEPSEEK_DEFAULT_MAX_TOKENS, maxUses: DEEPSEEK_DEFAULT_MAX_USES,
-      ...(account ? { resolveAccountToken: async () => key } : { apiKey: key })
+      authorize: (endpoint, signal) => ctx.deepseekAuth.authorize(authRequest(endpoint), signal)
     })).search(request, signal)
   }
   if (entry.settingsPath[0] !== 'providers') throw unsupportedSearch()

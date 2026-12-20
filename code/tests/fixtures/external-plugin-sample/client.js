@@ -13,6 +13,12 @@ window.__ModuleLoader__.load({
       inject: ['slots'],
       apply(ctx) {
         window.__figSample = { figUi: false, figActivity: false }
+        // A sidebar notice (fig.sidebar.notice, fig-skin): __figSample.setNotice(true) shows it, false takes it away.
+        let withdrawNotice
+        window.__figSample.setNotice = on => {
+          withdrawNotice?.(); withdrawNotice = undefined
+          if (on) withdrawNotice = ctx.slots.register({ name: 'fig.sidebar.notice', id: 'sample-notice', order: 0 }, ({ wide }) => h('div', { 'data-sample-notice': String(wide) }, 'Sample notice'))
+        }
         ctx.inject(['figTeamFileActions'], scope => {
           scope.effect(() => scope.figTeamFileActions.registerUpload(selection => { window.__figSample.upload = selection }))
           window.__figSample.fileActions = scope.figTeamFileActions.version

@@ -3,16 +3,34 @@
 // GitHub itself: each is one fixed instruction the Agent runs through its bash tool under the Session's usual approval.
 
 import { failedCheck, okCheck } from './ci.js'
+import { shellPath } from './shell-path.js'
 
-/** A branch name the instructions may hold verbatim: plain characters, no "..", no leading "-". @param {unknown} name */
-export const safeBranch = name => typeof name === 'string' && /^[\w][\w./-]{0,199}$/.test(name) && !name.includes('..') && !name.endsWith('/') && !name.endsWith('.lock')
+/** Read-only ref names are data, not shell fragments. Reject Git-invalid and invisible control characters. */
+export const displayBranch = name => typeof name === 'string' && name.length > 0 && name.length <= 1024 && name !== '@' && name !== 'HEAD' &&
+  !name.startsWith('-') && !name.endsWith('.') && !name.includes('..') && !name.includes('@{') && !/[\p{Cc}\p{Cf}\s~^:?*\[\\]/u.test(name) &&
+  name.split('/').every(part => part && !part.startsWith('.') && !part.endsWith('.lock'))
+
+/** Only this narrower alphabet can enter an instruction verbatim. */
+export const safeBranch = name => displayBranch(name) && /^[\p{L}\p{N}_][\p{L}\p{N}\p{M}_./+-]{0,199}$/u.test(name)
 
 /** A GitHub pull request address, as `{ owner, repo, number, url }`, or undefined. @param {unknown} url */
 export function parsePullUrl(url) {
   if (typeof url !== 'string') return undefined
   const match = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)$/.exec(url)
-  if (!match) return undefined
+  if (!match || !Number.isSafeInteger(Number(match[3])) || !Number(match[3]) || [match[1], match[2]].some(part => part === '.' || part === '..')) return undefined
   return { owner: match[1], repo: match[2], number: Number(match[3]), url }
+}
+
+// Syntax only. Never use this parser to route to gh or to authorize a write.
+export function parseMergeUrl(url) {
+  if (typeof url !== 'string' || url.length > 1500) return undefined
+  const parsed = URL.parse(url)
+  if (!parsed || parsed.protocol !== 'https:' || parsed.hostname === 'github.com' || url !== parsed.origin + parsed.pathname) return undefined
+  const match = /^\/(.+)\/-\/merge_requests\/([1-9]\d*)$/.exec(parsed.pathname)
+  if (!match || !Number.isSafeInteger(Number(match[2]))) return undefined
+  const parts = match[1].split('/')
+  if (parts.length < 2 || parts.some(part => !/^[\w.-]{1,255}$/.test(part) || ['.', '..', '-'].includes(part))) return undefined
+  return { instance: parsed.origin, repo: match[1], number: Number(match[2]) }
 }
 
 /** Merge methods gh offers, by the flag it takes. */
@@ -23,12 +41,22 @@ export const MERGE_METHODS = ['squash', 'merge', 'rebase']
 
 const lines = (chinese, zh, en) => (chinese ? zh : en).join('\n')
 
-/**
- * Push the Session's branch: plain `git push`, or `git push -u origin <branch>` when it has no upstream.
- * @param {{ root: string, branch: string, upstream: string | null, chinese: boolean }} context
- */
-export function pushInstruction({ root, branch, upstream, chinese }) {
-  const command = upstream ? 'git push' : `git push -u origin ${branch}`
+// Check the effective address again inside the Agent command, not just when it is enqueued.
+// Only a digest is carried into the conversation, never the potentially credentialed URL.
+function guarded({ root, branch, head, pushHash }, command) {
+  const checks = ['set -o pipefail', `cd -- ${shellPath(root)}`, `test "$(git rev-parse --show-toplevel)" = ${shellPath(root)}`,
+    `actual=$(git remote get-url --push --all origin | shasum -a 256)`, `test "\${actual%% *}" = ${pushHash}`,
+    `actual=$(git remote get-url origin | shasum -a 256)`, `test "\${actual%% *}" = ${pushHash}`]
+  if (branch) checks.push(`test "$(git symbolic-ref HEAD)" = ${shellPath('refs/heads/' + branch)}`)
+  if (head) checks.push(`test "$(git rev-parse HEAD)" = ${head}`)
+  return [...checks, command].join(' && ')
+}
+
+const pushCommand = ({ branch, upstream }) => `git -c remote.origin.mirror=false -c push.followTags=false push --recurse-submodules=no ${upstream ? '' : '-u '}origin refs/heads/${branch}:refs/heads/${branch}`
+
+export function pushInstruction(context) {
+  const { root, branch, upstream, chinese } = context
+  const command = guarded(context, pushCommand(context))
   return lines(chinese, [
     '（来自研发工作台）请推送当前分支。', '', `仓库：${root}，分支：${branch}` + (upstream ? `，上游：${upstream}` : '，尚无上游'), '',
     '要求：',
@@ -46,11 +74,11 @@ export function pushInstruction({ root, branch, upstream, chinese }) {
 
 /**
  * Open a pull request from the Session's branch into `base`, pushing first when needed; the Agent drafts title and body.
- * @param {{ root: string, branch: string, base: string, draft: boolean, pushed: boolean, upstream: string | null, chinese: boolean }} context
  */
-export function pullRequestInstruction({ root, branch, base, draft, pushed, upstream, chinese }) {
-  const push = pushed ? '' : upstream ? 'git push' : `git push -u origin ${branch}`
-  const create = `gh pr create --base ${base} --head ${branch}${draft ? ' --draft' : ''} --title "<title>" --body "<body>"`
+export function pullRequestInstruction(context) {
+  const { root, branch, base, draft, pushed, chinese, repo, head } = context
+  const push = pushed ? '' : guarded(context, pushCommand(context))
+  const create = guarded(context, `test "$(git ls-remote --exit-code origin refs/heads/${branch} | cut -f1)" = ${head} && gh pr create --repo ${repo} --base ${base} --head ${branch}${draft ? ' --draft' : ''} --title "<title>" --body "<body>"`)
   const steps = chinese ? [
     '1. 先用只读命令（如 git log 和 git diff ' + `origin/${base}...HEAD）了解这个分支的改动，按本仓库已有风格起草 PR 标题和正文。`,
     ...(push ? [`2. 分支还有未推送的提交，先执行：${push}（不要 force push）。`] : []),
@@ -72,15 +100,20 @@ export const FIX_KINDS = ['ci', 'conflict', 'review']
 
 /**
  * Fix one pull request: failing checks, a merge conflict, or requested changes. The Session is on its head branch.
- * @param {{ pull: { url: string, branch: string, base?: string, checks?: { name: string, state: string, url?: string }[] },
+ * @param {{ pull: { url: string, branch: string, head?: string, pushHash?: string, base?: string, checks?: { name: string, state: string, url?: string }[] },
  *   kind: 'ci' | 'conflict' | 'review', root: string, attempt?: number, chinese: boolean,
  *   threads?: { path: string, line: number | null, author: string, body: string, url: string, outdated?: boolean }[] }} context
  */
 export function fixInstruction({ pull: given, kind, root, attempt, chinese, threads }) {
   // Branch names come from GitHub and anyone with push access picks them: only plain names enter a command.
-  const pull = { ...given, base: safeBranch(given.base) ? given.base : undefined,
-    branch: safeBranch(given.branch) ? given.branch : (chinese ? '（名称含特殊字符，以 gh pr view 为准）' : '(unusual name; see gh pr view)') }
+  // Every caller checks safeBranch first; text in its place would still be spliced into refs and push refspecs.
+  if (!safeBranch(given.branch)) throw new Error('fixInstruction: unsafe branch name')
+  const pull = { ...given, base: safeBranch(given.base) ? given.base : undefined }
   const failed = (pull.checks ?? []).filter(failedCheck)
+  const check = guarded({ root, branch: pull.branch, head: pull.head, pushHash: pull.pushHash },
+    `test "$(git ls-remote --exit-code origin refs/heads/${pull.branch} | cut -f1)" = ${pull.head}`)
+  const push = guarded({ root, branch: pull.branch, head: null, pushHash: pull.pushHash },
+    `git merge-base --is-ancestor ${pull.head} HEAD && test "$(git ls-remote --exit-code origin refs/heads/${pull.branch} | cut -f1)" = ${pull.head} && ${pushCommand({ branch: pull.branch, upstream: true })}`)
   const label = attempt ? (chinese ? `（研发工作台 · 自动修复第 ${attempt} 次）` : `(Development workbench · auto-fix attempt ${attempt})`)
     : (chinese ? '（来自研发工作台）' : '(From the development workbench)')
   const task = {
@@ -105,12 +138,12 @@ export function fixInstruction({ pull: given, kind, root, attempt, chinese, thre
         : ['1. Read the review with gh pr view --comments and gh api; address the requested changes only. Explain any you disagree with instead of replying on GitHub.', '2. Make the changes locally and run the relevant tests.']
   }[kind]
   return lines(chinese, [
-    `${label}请${task}。`, '', `PR：${pull.url}`, `仓库：${root}，分支：${pull.branch}`, '', ...how,
-    '3. 只提交与此相关的文件，然后 git push 到这个 PR 的分支。不要 force push，不要改动其他分支，不要合并 PR，不要在 GitHub 上评论或关闭任何东西。',
+    `${label}请${task}。`, '', `PR：${pull.url}`, `仓库：${root}，分支：${pull.branch}`, `修改前执行，失败即停止：${check}`, ...how,
+    `3. 只提交本次修复；若有无关提交则停止。不要 force push、改动其他分支、合并 PR、评论或关闭。仅执行以下命令推送：${push}`,
     '4. 完成后报告改了什么和推送结果；如果无法修复或任何一步失败，停下并说明原因。'
   ], [
-    `${label} ${task}.`, '', `Pull request: ${pull.url}`, `Repository: ${root}, branch: ${pull.branch}`, '', ...how,
-    '3. Commit only the related files, then git push to this pull request\'s branch. No force push, no other branches, do not merge, and do not comment on or close anything on GitHub.',
+    `${label} ${task}.`, '', `Pull request: ${pull.url}`, `Repository: ${root}, branch: ${pull.branch}`, `Before editing, stop on failure: ${check}`, ...how,
+    `3. Commit only this fix; stop on unrelated commits. No force push, other branches, merging, commenting or closing. Push only with: ${push}`,
     '4. Report what you changed and the push result; if you cannot fix it or a step fails, stop and say why.'
   ])
 }
@@ -118,11 +151,12 @@ export function fixInstruction({ pull: given, kind, root, attempt, chinese, thre
 /**
  * Merge one pull request at exactly the head the user confirmed; the remote branch is deleted only when asked, the
  * local checkout is left alone.
- * @param {{ pull: { url: string, branch: string }, method: string, head: string, deleteBranch: boolean, chinese: boolean }} context
+ * @param {{ pull: { url: string, branch: string, pushHash?: string }, root:string, method: string, head: string, deleteBranch: boolean, chinese: boolean }} context
  */
-export function mergeInstruction({ pull, method, head, deleteBranch, chinese }) {
+export function mergeInstruction({ pull, root, method, head, deleteBranch, chinese }) {
   const command = `gh pr merge ${pull.url} --${method} --match-head-commit ${head}`
-  const remove = `git push origin --delete ${pull.branch}`
+  const remove = deleteBranch && guarded({ root, branch: null, head: null, pushHash: pull.pushHash },
+    `test "$(gh pr view ${pull.url} --json state --jq .state)" = MERGED && git -c remote.origin.mirror=false -c push.followTags=false push --recurse-submodules=no --force-with-lease=refs/heads/${pull.branch}:${head} origin :refs/heads/${pull.branch}`)
   return lines(chinese, [
     '（来自研发工作台）请合并这个 PR。', '', `PR：${pull.url}`, `头提交：${head}`, '', '要求：',
     `1. 执行：${command}`,
@@ -178,18 +212,24 @@ export function autofixStep(watch, pull, { onBranch, running }) {
 
 /**
  * Whether a pull request may be merged from the card, and why not.
- * @param {{ open?: boolean, draft?: boolean, mergeable?: string, reviewDecision?: string, checks?: { state: string }[] }} pull
+ * @param {{ open?: boolean, draft?: boolean, mergeable?: string, reviewDecision?: string, checksComplete?: boolean, checks?: { state: string }[] }} pull
  * @returns {{ ok: true } | { ok: false, reason: 'closed' | 'draft' | 'conflict' | 'checks' | 'review' | 'unknown' }}
  */
-export function mergeReady(pull) {
+export function mergeCandidate(pull) {
   if (pull.open === false) return { ok: false, reason: 'closed' }
   if (pull.draft) return { ok: false, reason: 'draft' }
   if (pull.mergeable === 'CONFLICTING') return { ok: false, reason: 'conflict' }
   if (pull.mergeable !== 'MERGEABLE') return { ok: false, reason: 'unknown' }
   const checks = pull.checks ?? []
   if (checks.some(check => !okCheck(check))) return { ok: false, reason: 'checks' }
-  if (pull.reviewDecision === 'CHANGES_REQUESTED' || pull.reviewDecision === 'REVIEW_REQUIRED') return { ok: false, reason: 'review' }
+  if (!['', 'APPROVED'].includes(pull.reviewDecision ?? 'unknown')) return { ok: false, reason: 'review' }
+  if (!checks.length) return { ok: false, reason: 'unknown' }
   return { ok: true }
+}
+
+export function mergeReady(pull) {
+  const candidate = mergeCandidate(pull)
+  return candidate.ok && pull.checksComplete !== true ? { ok: false, reason: 'unknown' } : candidate
 }
 
 /**

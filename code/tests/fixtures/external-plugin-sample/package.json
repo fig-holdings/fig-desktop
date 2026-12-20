@@ -4,7 +4,7 @@
   "private": true,
   "description": "A sample external plugin for Fig's Profile tests: it uses figUi, figActivity, a sidebar panel and claimed tasks in the workspace picker.",
   "type": "module",
-  "engines": { "dsh": "^0.2.2-rc.1" },
+  "engines": { "dsh": "^0.3.0-rc.2" },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",

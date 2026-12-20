@@ -55,7 +55,10 @@ test('managed desktop verifies downloads and offline grants, isolates business f
   let packages = [base, rd, tasks, testPackage], manifestKeys = keys
   let adjustGrant = false
   const posted: any[] = []
-  const client = new CoworkSession({ issuer: origin, origin, clientId: 'synthetic' }, vault, async (input, request) => {
+  // The file offers the test channel; the switch starts off (NOTICE 2026-12-13). Each manifest and package request's
+  // X-Fig-Plugin-Channel is recorded.
+  const channels: [string, string | null][] = []
+  const client = new CoworkSession({ issuer: origin, origin, clientId: 'synthetic', testChannelOffered: true }, vault, async (input, request) => {
     if (offline) throw new TypeError('fetch failed', { cause: { code: 'ENETUNREACH' } })
     const url = new URL(String(input)), body = String(request?.body ?? ''), headers = new Headers(request?.headers)
     if (url.pathname === '/api/desktop/v1/session') return Response.json({ member: 'member', name: 'Test Member',
@@ -74,6 +77,7 @@ test('managed desktop verifies downloads and offline grants, isolates business f
     assert.equal(verify(null, Buffer.from(proof), registeredKey, Buffer.from(headers.get('x-cowork-proof')!, 'base64url')), true)
     assert.equal(headers.get('authorization'), url.pathname === '/team/v1/plugin-tickets' ? 'Bearer plugin-fixture' : 'Bearer login-fixture')
     if (url.pathname === '/api/desktop/v1/plugin-group') {
+      channels.push(['manifest', headers.get('x-fig-plugin-channel')])
       manifests++
       if (adjustGrant) { accountVersion = manifestVersion; adjustGrant = false }
       return Response.json({ group, grantVersion: manifestVersion, trustedKeys: manifestKeys, packages })
@@ -90,6 +94,7 @@ test('managed desktop verifies downloads and offline grants, isolates business f
     if (url.pathname.endsWith('/status')) { posted.push(JSON.parse(body)); return new Response(null, { status: 204 }) }
     const contents = responses.get(url.pathname)
     assert.ok(contents, url.pathname)
+    channels.push(['package', headers.get('x-fig-plugin-channel')])
     downloads++
     return new Response(contents)
   }, () => now)
@@ -122,6 +127,7 @@ test('managed desktop verifies downloads and offline grants, isolates business f
     [[base.name, 'ready', undefined], [rd.name, 'ready', undefined], [tasks.name, 'ready', undefined], [testPackage.name, 'failed', 'key_untrusted']])
   assert.deepEqual(first.providers, ['cowork-rd'])
   assert.equal(downloads, 6, 'The test channel must not be downloaded on a managed Profile')
+  assert.ok(channels.length && channels.every(([, value]) => value === null), 'switch off: no channel header ' + JSON.stringify(channels))
   assert.ok((await client.authorizeLocalJob(profile, 'tasks', 'audit')).expiresAt)
   assert.equal(issued, 1)
   offline = true
@@ -138,6 +144,8 @@ test('managed desktop verifies downloads and offline grants, isolates business f
   assert.equal(posted.length, 1)
   assert.ok(posted[0].plugins.some((item: any) => item.name === 'sample' && item.source === 'market'))
   assert.ok(!JSON.stringify(posted[0]).includes(home))
+  assert.equal(posted[0].profileKind, 'release')
+  assert.ok(!('computerName' in posted[0]), 'no computer name was read')
 
   manifestVersion = 2
   packages = [base, tasks]
@@ -167,7 +175,18 @@ test('managed desktop verifies downloads and offline grants, isolates business f
   await assert.rejects(client.current(undefined, { offline: true }), /COWORK_NETWORK/)
   offline = false
   recoveryEpoch = 2
+  // Switch on: the manifest request asks for the test channel.
+  client.setPluginTestChannel(true)
+  channels.length = 0
+  const extra = await packageFor('extra', 'release')
+  packages = [base, tasks, extra]
   await run(await start())
+  assert.deepEqual([...new Set(channels.map(([kind]) => kind))], ['manifest', 'package'], 'a new package is downloaded: ' + JSON.stringify(channels))
+  assert.ok(channels.every(([, value]) => value === 'test'), 'switch on: the manifest and every download ask for the test channel ' + JSON.stringify(channels))
+  await client.reportPlugins(profile, { ...status, sequence: 2 })
+  assert.equal(posted.at(-1).profileKind, 'test', 'the test channel reports a test Profile')
+  client.setPluginTestChannel(false)
+  packages = [base, tasks]
   await assert.rejects(client.authorizeLocalJob(profile, 'tasks', 'audit')) // the previous device trust did not survive the epoch change
 
   manifestKeys = []
@@ -192,6 +211,11 @@ test('Cowork rejects invalid manifest addresses or ambiguous package identities'
   const config = { issuer: origin, origin, clientId: 'synthetic', pluginChannel: 'test' }
   assert.equal(coworkConnection(config, false)?.pluginChannel, undefined)
   assert.equal(coworkConnection(config, false, true)?.pluginChannel, 'test')
+  // NOTICE 2026-12-13: the file only offers the channel; trusting it needs a development run or the 开发版插件 switch.
+  assert.equal(coworkConnection(config, false)?.testChannelOffered, true)
+  const plain = { issuer: origin, origin, clientId: 'synthetic' }
+  assert.equal(coworkConnection(plain, false, true)?.pluginChannel, undefined, 'the switch alone does not open the channel')
+  assert.equal(coworkConnection(plain, false, true)?.testChannelOffered, undefined)
   const signed = { ...value, trustedKeys: [{ keyId: 'test-key', channel: 'test', publicKey: publicDer(generateKeyPairSync('ed25519')) }] }
   assert.deepEqual(readCoworkManifest(signed, origin).trustedKeys, [])
   assert.equal(readCoworkManifest(signed, origin, true).trustedKeys[0]?.channel, 'test')

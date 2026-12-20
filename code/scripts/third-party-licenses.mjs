@@ -245,7 +245,9 @@ export function generateThirdPartyLicenses({
   if (!entries.some(entry => entry.category === 'dsh' && entry.name === 'pnpm' && entry.version === pnpmVersion)) {
     throw new Error('Missing license evidence for the pinned pnpm@' + pnpmVersion + ' fallback')
   }
+  // Adapted source code is listed only while Fig carries some (none since the composer's input history left, 2026-12-15).
   for (const [category, title] of Object.entries(categories)) {
+    if (category === 'adapted' && !config.adapted.length) continue
     if (!entries.some(entry => entry.category === category)) throw new Error('Missing license category: ' + title)
   }
 
@@ -309,7 +311,8 @@ export async function assertLicensePayload(app) {
   const root = join(app, licenseDirectory)
   for (const file of ['index.html', 'NOTICE']) readEvidence(join(root, file), 'app license payload')
   const { entries, templates } = readJson(join(root, 'manifest.json'))
-  if (!Array.isArray(entries) || Object.keys(categories).some(category => !entries.some(entry => entry.category === category))) {
+  // Adapted source code may have no entry (see generateThirdPartyLicenses); every other category must.
+  if (!Array.isArray(entries) || Object.keys(categories).some(category => category !== 'adapted' && !entries.some(entry => entry.category === category))) {
     throw new Error('Incomplete app license payload')
   }
   const documents = new Map([...entries.flatMap(entry => entry.documents), ...Object.values(templates)]

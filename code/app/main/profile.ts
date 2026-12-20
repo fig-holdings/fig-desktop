@@ -94,8 +94,9 @@ function readShell(value: any): ShellProfile {
   return {
     pluginMenuActions: typeof value?.pluginMenuActions === 'boolean' ? value.pluginMenuActions : defaults.pluginMenuActions,
     pinnedPanels: strings(value?.pinnedPanels) ?? defaults.pinnedPanels,
-    // Each part missing or not a boolean stays on.
-    activity: Object.fromEntries(activityLayoutKeys.map(key => [key, typeof value?.activity?.[key] === 'boolean' ? value.activity[key] : true])) as unknown as ActivityLayout
+    foldedPanels: strings(value?.foldedPanels) ?? defaults.foldedPanels,
+    // Each part missing or not a boolean takes the default.
+    activity: Object.fromEntries(activityLayoutKeys.map(key => [key, typeof value?.activity?.[key] === 'boolean' ? value.activity[key] : defaults.activity![key]])) as unknown as ActivityLayout
   }
 }
 

@@ -19,6 +19,22 @@ const byVersion = (a, b) => a.localeCompare(b, undefined, { numeric: true })
  * Archives the current bundle and moves the candidate into its place: two renames in one folder. If the second fails,
  * the first is undone. Never deletes or overwrites.
  */
+/**
+ * The environment for the packaging steps, with this Mac's loopback addresses added to both no_proxy spellings.
+ * A shell that sets a proxy and NODE_USE_ENV_PROXY otherwise sends the checks' requests to [::1] and 127.0.0.1
+ * through the proxy (Node reads lowercase no_proxy first), and the device and host tests fail although the code is
+ * sound. Other hosts keep the proxy, so downloads during packaging go as before. @param {NodeJS.ProcessEnv} env
+ */
+export function loopbackDirect(env) {
+  const next = { ...env }
+  for (const name of ['no_proxy', 'NO_PROXY']) {
+    const entries = (env[name] ?? '').split(',').map(entry => entry.trim()).filter(Boolean)
+    for (const host of ['localhost', '127.0.0.1', '::1']) if (!entries.includes(host)) entries.push(host)
+    next[name] = entries.join(',')
+  }
+  return next
+}
+
 export async function swapInPlace({ destination, candidate, archive }, move = rename) {
   if (await exists(archive)) throw new Error('Archive destination already exists: ' + archive)
   const hadOld = await exists(destination)

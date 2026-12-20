@@ -143,3 +143,66 @@ test('a cloud team Profile known only from fig-skin searches through Cowork and 
   services.set('figCoworkSearch', { search: received => { assert.equal(received, request); return result } })
   assert.equal(await providers.get('fig-follow-model').search(request), result)
 })
+
+/** A reply whose body comes in chunks from `chunks` (strings), recording how much was pulled and whether it was cancelled. */
+function trackedResponse(chunks, headers) {
+  const encoder = new TextEncoder(), state = { pulled: 0, cancelled: false }
+  const iterator = chunks[Symbol.iterator]()
+  const body = new ReadableStream({
+    pull(controller) {
+      const next = iterator.next()
+      if (next.done) { controller.close(); return }
+      state.pulled++
+      controller.enqueue(encoder.encode(next.value))
+    },
+    cancel() { state.cancelled = true }
+  }, { highWaterMark: 0 })
+  return { response: new Response(body, { headers }), state }
+}
+
+function* repeat(first, chunk, times, last = '') {
+  yield first
+  for (let index = 0; index < times; index++) yield chunk
+  if (last) yield last
+}
+
+const unsupported = { message: uiText('当前模型接入未提供可用的原生搜索。可在联网搜索设置中选择独立服务。',
+  'This model connection does not provide native search. You can select an independent service in Web search settings.') }
+
+test('F-20: an oversized JSON reply is cancelled before it is parsed, on all three search APIs', async t => {
+  const megabyte = 'x'.repeat(1 << 20)
+  const routes = [
+    { api: 'openai-responses', model: 'a', baseURL: 'https://model.example/v1', headers: {} },
+    { api: 'google-generative-ai', model: 'g', baseURL: 'https://model.example/v1beta', headers: {} },
+    { api: 'anthropic-messages', model: 'c', baseURL: 'https://model.example', headers: {} }]
+  for (const route of routes) {
+    // 32 MB of one JSON string: refused after about 4 MB, the rest never read.
+    const { response, state } = trackedResponse(repeat('{"padding":"', megabyte, 32, '"}'), { 'content-type': 'application/json' })
+    t.mock.method(globalThis, 'fetch', async () => response)
+    await assert.rejects(nativeSearch(route, request), unsupported, route.api)
+    assert.equal(state.cancelled, true, route.api)
+    assert.ok(state.pulled < 8, `${route.api} read ${state.pulled} chunks`)
+    t.mock.restoreAll()
+  }
+})
+
+test('F-20: a stream is limited by its bytes in all and by the number of output items', async t => {
+  const route = { api: 'openai-responses', model: 'a', baseURL: 'https://model.example/v1', headers: {} }
+  const done = 'data: ' + JSON.stringify({ type: 'response.completed', response: { output: [] } }) + '\n\n'
+  // Many output items, each a completed search with a source: refused, not collected.
+  const item = index => 'data: ' + JSON.stringify({ type: 'response.output_item.done',
+    item: { type: 'web_search_call', status: 'completed', action: { sources: [{ url: `https://example.com/${index}` }] } } }) + '\n\n'
+  const many = trackedResponse((function* () { for (let index = 0; index < 200; index++) yield item(index); yield done })(), { 'content-type': 'text/event-stream' })
+  t.mock.method(globalThis, 'fetch', async () => many.response)
+  await assert.rejects(nativeSearch(route, request), unsupported)
+  assert.equal(many.state.cancelled, true)
+  assert.ok(many.state.pulled <= 70, `read ${many.state.pulled} events`)
+  t.mock.restoreAll()
+  // Lines that are not data never pile up in the buffer, but they still count: refused past the byte budget.
+  const keepalive = ': keepalive\n'.repeat(5_000)
+  const chatter = trackedResponse(repeat('', keepalive, 200, item(0) + done), { 'content-type': 'text/event-stream' })
+  t.mock.method(globalThis, 'fetch', async () => chatter.response)
+  await assert.rejects(nativeSearch(route, request), unsupported)
+  assert.equal(chatter.state.cancelled, true)
+  assert.ok(chatter.state.pulled < 200)
+})

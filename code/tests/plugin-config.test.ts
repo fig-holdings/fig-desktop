@@ -14,8 +14,10 @@ test('plugin settings reach the packages as config rows, never as environment va
   assert.equal((await stat(web)).mode & 0o777, 0o600)
   const rows = parse(await readFile(web, 'utf8'))
   const config = (id: string) => rows.find((row: any) => row.id === id)?.config
-  // Every row names a package Fig loads, so none is a stray entry DSH would warn about.
-  const ids = new Set(figPlugins.map(plugin => plugin.id))
+  // Every row names a package Fig loads, so none is a stray entry DSH would warn about; ui-settings-general starts with
+  // DSH's preview notice acknowledged.
+  const ids = new Set([...figPlugins.map(plugin => plugin.id), 'ui-settings-general', 'remote-connection'])
+  assert.deepEqual(rows.find((row: any) => row.id === 'remote-connection'), { id: 'remote-connection', disabled: true }, '远程连接 is off on the desktop')
   for (const row of rows) assert.ok(ids.has(row.id), row.id)
   assert.deepEqual(config('fig-skin'), { startupDirectory: '/start', skillDirectory: '/skills' }, 'no previous data folder: none passed')
   assert.deepEqual(config('fig-rule-sources'), { startupDirectory: '/start' })

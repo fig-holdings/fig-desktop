@@ -6,10 +6,11 @@ import { writeRecord } from '../../harness/shared/atomic-json'
 import { readWorkspaceRegistry as readRegistry, WorkspaceFormatError } from '../../harness/shared/workspace-registry'
 import { directoryActionPrefix } from '../../harness/shared/page-contract'
 
-export const directoryKinds = ['startup', 'defaultWorkspace', 'dshHome', 'restoreDshHome', 'skillDirectory', 'clearSkillDirectory'] as const
+export const directoryKinds = ['startup', 'defaultWorkspace', 'followStartup', 'dshHome', 'restoreDshHome', 'skillDirectory', 'clearSkillDirectory'] as const
 export type DirectoryKind = typeof directoryKinds[number]
-export interface DirectoryPreferences { schema: 1; startup?: string; dshHome?: string; previousDshHome?: string }
-export interface Directories { startup: string; dshHome: string }
+/** `defaultWorkspace`: a DSH default Workspace chosen apart from the startup folder; unset, it follows the startup folder (Cowork #62). */
+export interface DirectoryPreferences { schema: 1; startup?: string; dshHome?: string; previousDshHome?: string; defaultWorkspace?: string }
+export interface Directories { startup: string; dshHome: string; /** The extra skill folder in use, when the caller knows it (a team Profile may use the personal one). */ skillDirectory?: string }
 type DirectoryCopy = (source: string, target: string, options: CopyOptions) => Promise<void>
 
 export const copyDirectoryContents: DirectoryCopy = async (source, target, options) => {
@@ -54,7 +55,32 @@ export async function existingDirectory(path: string): Promise<string> {
     return canonical
   } catch { throw unavailable() }
 }
-function contains(parent: string, child: string) {
+/** A folder as the person confirmed it (audit F-11): its resolved path and the directory's identity at that moment. */
+export interface ConfirmedDirectory { path: string; dev: number; ino: number }
+
+/** Resolves `path` once, as existingDirectory does, and records which directory that is. */
+export async function confirmedDirectory(path: string): Promise<ConfirmedDirectory> {
+  const canonical = await existingDirectory(path)
+  try {
+    const info = await lstat(canonical)
+    return {path: canonical, dev: info.dev, ino: info.ino}
+  } catch { throw unavailable() }
+}
+
+/**
+ * The confirmed folder, only if its path still resolves to itself and is still the same directory; otherwise
+ * DIRECTORY_UNAVAILABLE. A parent swapped for a link, or the folder replaced by another, after the confirmation is refused.
+ */
+export async function verifyDirectory(confirmed: ConfirmedDirectory): Promise<string> {
+  const canonical = await existingDirectory(confirmed.path)
+  let info
+  try { info = await lstat(canonical) } catch { throw unavailable() }
+  if (canonical !== confirmed.path || !info.isDirectory() || info.dev !== confirmed.dev || info.ino !== confirmed.ino) throw unavailable()
+  return canonical
+}
+
+/** Whether `child` is `parent` or inside it. */
+export function contains(parent: string, child: string) {
   const path = relative(parent, child)
   return path === '' || (!isAbsolute(path) && path !== '..' && !path.startsWith('..' + sep))
 }
@@ -120,9 +146,18 @@ export class DirectorySettings {
       return value?.schema === 1 && typeof value.path === 'string' && isAbsolute(value.path) ? value.path : undefined
     } catch { return undefined }
   }
+  /** Whether an extra skill folder was ever chosen or cleared here: a team Profile without one uses the personal choice. */
+  async hasSkillChoice(): Promise<boolean> {
+    try { return (JSON.parse(await readFile(this.skills, 'utf8')))?.schema === 1 } catch { return false }
+  }
   /** Saves a startup folder chosen outside the change flow (first run, or adopting the earlier fixed default). */
   async saveStartup(path: string): Promise<void> {
     await this.write(this.path, {...await this.read(), startup: path})
+  }
+  /** Drops a separately chosen default Workspace: it follows the startup folder again from the next start. */
+  async followStartup(): Promise<void> {
+    const { defaultWorkspace: _dropped, ...rest } = await this.read()
+    await this.write(this.path, rest)
   }
   async writeSkillDirectory(path: string | undefined): Promise<void> {
     await this.write(this.skills, path === undefined ? {schema: 1} : {schema: 1, path})
@@ -130,8 +165,8 @@ export class DirectorySettings {
   async read(): Promise<DirectoryPreferences> {
     try {
       const value = JSON.parse(await readFile(this.path, 'utf8'))
-      if (value?.schema !== 1 || Object.keys(value).some(key => !['schema', 'startup', 'dshHome', 'previousDshHome'].includes(key)) ||
-        ['startup', 'dshHome', 'previousDshHome'].some(key => value[key] !== undefined && (typeof value[key] !== 'string' || !isAbsolute(value[key])))) throw new Error('schema')
+      if (value?.schema !== 1 || Object.keys(value).some(key => !['schema', 'startup', 'dshHome', 'previousDshHome', 'defaultWorkspace'].includes(key)) ||
+        ['startup', 'dshHome', 'previousDshHome', 'defaultWorkspace'].some(key => value[key] !== undefined && (typeof value[key] !== 'string' || !isAbsolute(value[key])))) throw new Error('schema')
       return value
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {schema: 1}
@@ -177,18 +212,29 @@ export class DirectorySettings {
     if ((await readdir(target)).length) throw new DirectoryError('TARGET_NOT_EMPTY')
     return {source, target}
   }
-  /** Caller must first confirm every owned DSH process has stopped. No source data is moved or deleted. */
-  async commit(kind: DirectoryKind, targetPath: string, current: Directories, release: string): Promise<void> {
+  /**
+   * Caller must first confirm every owned DSH process has stopped. No source data is moved or deleted. `chosen` is the
+   * folder as the person confirmed it (audit F-11): the commit goes ahead only while its path still resolves to that same
+   * directory, checked here and again just before the preference is written. A plain path is bound here instead.
+   */
+  async commit(kind: DirectoryKind, chosen: string | ConfirmedDirectory, current: Directories, release: string): Promise<void> {
     const value = await this.read()
-    const target = await existingDirectory(targetPath)
+    const confirmed = typeof chosen === 'string' ? await confirmedDirectory(chosen) : chosen
+    const target = await verifyDirectory(confirmed)
     if (kind === 'startup') {
+      await verifyDirectory(confirmed)
       await this.write(this.path, {...value, startup: target})
     } else if (kind === 'skillDirectory') {
+      await verifyDirectory(confirmed)
       await this.writeSkillDirectory(target)
     } else if (kind === 'defaultWorkspace') {
-      await setDefaultWorkspace(current.dshHome, target, release)
+      // DSH's record first, then the choice: a record that cannot be written leaves the choice as it was, as the error
+      // says (main aligns DSH's record to the saved choice before each start).
+      await setDefaultWorkspace(current.dshHome, target, release, confirmed)
+      await this.write(this.path, {...value, defaultWorkspace: target})
     } else if (kind === 'restoreDshHome') {
       if (!value.previousDshHome || target !== await existingDirectory(value.previousDshHome)) throw unavailable()
+      await verifyDirectory(confirmed)
       await this.write(this.path, {...value, dshHome: target, previousDshHome: current.dshHome})
     } else {
       const {source} = await this.validateMigration(current.dshHome, target)
@@ -201,6 +247,8 @@ export class DirectorySettings {
       await this.copy(source, target, {recursive: true, force: false, errorOnExist: true, preserveTimestamps: true, verbatimSymlinks: true})
       await rebaseLinks(source, target)
       if (await directoryDigest(source) !== digest || await directoryDigest(target) !== digest) throw new DirectoryError('COPY_VERIFICATION_FAILED')
+      // The copy landed in the confirmed folder, still at the confirmed path, or nothing is switched.
+      await verifyDirectory(confirmed)
       await this.write(this.journal, {...operation, status: 'verified', digest})
       await this.write(this.path, {...value, dshHome: target, previousDshHome: source})
       // A crash here is recovered by recoverNotice using the already-committed preferences.
@@ -218,9 +266,10 @@ export async function readWorkspaceRegistry(home: string, release: string) {
 }
 
 /** DSH has no public setter. Apply its v2 registry format only while the Host is stopped. */
-export async function setDefaultWorkspace(home: string, target: string, release: string): Promise<void> {
+export async function setDefaultWorkspace(home: string, target: string, release: string, confirmed?: ConfirmedDirectory): Promise<void> {
   const {path, raw, value, state, records} = await readWorkspaceRegistry(home, release)
-  target = await existingDirectory(target)
+  // A confirmed folder (audit F-11) must still be the same directory at the same path.
+  target = confirmed ? await verifyDirectory(confirmed) : await existingDirectory(target)
   let id = Object.keys(records).find(id => records[id].path === target)
   if (state.defaultWorkspaceId === id && id !== undefined) return
   const backup = join(home, 'fig/directory-backups', randomUUID() + '-workspace.json')
@@ -233,5 +282,6 @@ export async function setDefaultWorkspace(home: string, target: string, release:
     state.workspaceIds = [id, ...state.workspaceIds]
   }
   state.defaultWorkspaceId = id
+  if (confirmed) await verifyDirectory(confirmed)
   await writeRecord(path, value)
 }

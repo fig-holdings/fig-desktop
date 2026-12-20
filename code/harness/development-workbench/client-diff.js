@@ -1,6 +1,6 @@
 import { isZh } from '../shared/page-locale.js'
 import { t } from './client-locale.js'
-import { parsePullUrl } from './actions.js'
+import { parseMergeUrl, parsePullUrl } from './actions.js'
 import { colors, mono } from './client-theme.js'
 import { parseResourceAddress, registerResourceTab, resourcePrefix } from './client-resource-tab.js'
 
@@ -23,10 +23,14 @@ export function parseDiffAddress(address) {
   const scope = parsed?.params.get('scope')
   if (!parsed || (scope !== 'uncommitted' && scope !== 'branch' && scope !== 'pull' && scope !== 'compare')) return undefined
   const pull = parsed.params.get('url')
-  if (scope === 'pull' && !parsePullUrl(pull)) return undefined
+  if (scope === 'pull' && !parsePullUrl(pull)) {
+    const projectId = Number(parsed.params.get('project'))
+    if (!parseMergeUrl(pull) || !Number.isSafeInteger(projectId) || projectId <= 0) return undefined
+    return { session: parsed.session, scope, url: pull, projectId, checkout: undefined, handle: undefined }
+  }
   const handle = parsed.params.get('handle')
   if (scope === 'compare' && (!handle || !/^[a-f0-9-]{36}$/.test(handle))) return undefined
-  return { session: parsed.session, scope, ...(scope === 'pull' ? { url: pull ?? undefined } : {}), ...(scope === 'compare' ? { handle: handle ?? undefined } : {}) }
+  return { session: parsed.session, scope, ...(parsed.params.get('checkout') && (scope === 'branch' || scope === 'uncommitted') ? { checkout: parsed.params.get('checkout') } : {}), ...(scope === 'pull' ? { url: pull ?? undefined } : {}), ...(scope === 'compare' ? { handle: handle ?? undefined } : {}) }
 }
 
 /** Totals of a diff reply. @param {{ files?: { added: number, deleted: number }[] } | undefined} value */
@@ -87,7 +91,7 @@ function writeDraft(url, draft) {
  * @param {(endpoint: string, payload: any) => Promise<any>} call
  * @param {(session: string, text: string) => boolean} [quote] - puts a quote in the Session's input; false when it cannot
  */
-export function diffTab(react, call, quote = () => false, subscribe = (_listener = () => {}) => () => {}, getEpoch = () => 0) {
+export function diffTab(react, call, quote = () => false, subscribe = (_listener = () => {}) => () => {}, getEpoch = () => 0, selectionFor = (_session, _target) => undefined) {
   const { createElement: h, useEffect, useState, useSyncExternalStore } = react
   const numberCell = { padding: '0 6px', color: colors.secondary, textAlign: 'right', userSelect: 'none', minWidth: 32, cursor: 'pointer' }
 
@@ -108,25 +112,41 @@ export function diffTab(react, call, quote = () => false, subscribe = (_listener
   const tab = { border: 0, borderRadius: 6, padding: '3px 10px', font: 'inherit', fontSize: 12, cursor: 'pointer' }
 
   /** `selection`: { path, hunk, from, to } (rows within one hunk); `select(path, hunk, row, extend)`; `comment(text)`. */
-  function FileDiff({ file, selection, select, comment, clear, review }) {
-    const lines = file.hunks.reduce((sum, hunk) => sum + hunk.lines.length, 0)
-    const [open, setOpen] = useState(lines <= FOLD_FROM)
-    const badge = file.binary ? t('diff.binary') : file.untracked ? t('diff.newUntracked')
+  function FileDiff({ file: entry, selection, select, comment, clear, review, load }) {
+    const [patch, setPatch] = useState(/** @type {any} */ (undefined))
+    const file = patch ?? entry
+    const lines = file.hunks?.reduce((sum, hunk) => sum + hunk.lines.length, 0)
+    const [open, setOpen] = useState(!load && lines <= FOLD_FROM)
+    const [error, setError] = useState('')
+    useEffect(() => {
+      if (!open || !load || patch) return
+      let live = true
+      setError('')
+      load().then(reply => {
+        if (!live) return
+        if (reply.files?.[0]?.path === entry.path) setPatch(reply.files[0])
+        else setError(t('diff.changedRefresh'))
+      }, () => { if (live) setError(t('diff.failedFile')) })
+      return () => { live = false }
+    }, [open])
+    const badge = file.status === 'recreated' ? t('diff.recreated') : file.binary ? t('diff.binary') : file.untracked ? t('diff.newUntracked')
       : file.status === 'added' ? t('diff.new') : file.status === 'deleted' ? t('diff.deleted')
         : file.status === 'renamed' ? t('diff.renamed') : ''
     const name = file.path.split('/').pop()
     const folder = file.path.slice(0, file.path.length - name.length)
     return h('section', { 'data-fig-diff-file': file.path, style: { borderBottom: '.5px solid ' + colors.border } },
-      h('button', { type: 'button', 'aria-expanded': open, onClick: () => setOpen(!open), title: file.oldPath ? `${file.oldPath} → ${file.path}` : file.path,
+      h('button', { type: 'button', 'aria-expanded': open, onClick: () => { if (open && selection?.path === file.path) clear(); setOpen(!open) }, title: file.oldPath ? `${file.oldPath} → ${file.path}` : file.path,
         style: { display: 'flex', alignItems: 'center', gap: 8, width: '100%', padding: '8px 12px', border: 0, background: colors.layer,
           color: colors.primary, font: 'inherit', fontSize: 12.5, cursor: 'pointer', textAlign: 'left', position: 'sticky', top: 0, zIndex: 1 } },
       h('span', { 'aria-hidden': 'true', style: { color: colors.secondary, width: 10 } }, open ? '▾' : '▸'),
-      h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', direction: 'rtl', textAlign: 'left' } },
+      h('span', { style: { flex: '1 1 96px', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', direction: 'rtl', textAlign: 'left' } },
         h('bdi', null, h('span', { style: { fontWeight: 600 } }, name), h('span', { style: { color: colors.secondary, marginLeft: 6, fontSize: 11.5 } }, folder))),
       badge && h('span', { style: { color: colors.secondary, fontSize: 11, whiteSpace: 'nowrap' } }, badge),
-      h('span', { style: { color: colors.added, fontSize: 11.5, fontVariantNumeric: 'tabular-nums' } }, '+' + file.added),
-      h('span', { style: { color: colors.deleted, fontSize: 11.5, fontVariantNumeric: 'tabular-nums' } }, '−' + file.deleted)),
-    open && (file.binary || file.omitted
+      entry.touched && h('span', { style: { color: colors.secondary, fontSize: 11 } }, t('diff.touched')),
+      !(file.untracked && !file.hunks) && h('span', { style: { color: colors.added, fontSize: 11.5, fontVariantNumeric: 'tabular-nums' } }, '+' + file.added),
+      !(file.untracked && !file.hunks) && h('span', { style: { color: colors.deleted, fontSize: 11.5, fontVariantNumeric: 'tabular-nums' } }, '−' + file.deleted)),
+    open && (!file.hunks ? h('div', { role: 'status', style: { padding: '10px 14px', fontSize: 12, color: colors.secondary } }, error || t('diff.readingLong'))
+      : file.binary || file.omitted
       ? h('div', { style: { padding: '10px 14px', fontSize: 12, color: colors.secondary } },
         file.binary ? t('diff.binaryFileNotShown') : t('diff.tooLargeToShow'))
       : h('div', { style: { overflowX: 'auto' } },
@@ -137,17 +157,18 @@ export function diffTab(react, call, quote = () => false, subscribe = (_listener
               const mine = selection && selection.path === file.path && selection.hunk === index
               const low = mine ? Math.min(selection.from, selection.to) : -1, high = mine ? Math.max(selection.from, selection.to) : -1
               const picked = row >= low && row <= high
-              const pick = event => select(file.path, index, row, event.shiftKey)
-              const title = t('diff.clickALineNumberTo')
+              const pick = select ? event => select(file.path, index, row, event.shiftKey) : undefined
+              const title = select ? t('diff.clickALineNumberTo') : undefined
+              const cell = select ? numberCell : { ...numberCell, cursor: 'default' }
               const tr = h('tr', { key: index + ':' + row, 'data-fig-diff-line': `${index}:${row}`, 'data-selected': picked ? '' : undefined,
                 style: { background: picked ? colors.selected : line.kind === '+' ? colors.addedBg : line.kind === '-' ? colors.deletedBg : undefined,
                   boxShadow: picked ? `inset 2px 0 0 ${colors.accent}` : undefined } },
-              h('td', { style: numberCell, title, onClick: pick, 'data-fig-diff-number': 'old' }, line.old ?? ''),
-              h('td', { style: numberCell, title, onClick: pick, 'data-fig-diff-number': 'new' }, line.new ?? ''),
+              h('td', { style: cell, title, onClick: pick, 'data-fig-diff-number': 'old' }, line.old ?? ''),
+              h('td', { style: cell, title, onClick: pick, 'data-fig-diff-number': 'new' }, line.new ?? ''),
               h('td', { style: { padding: '0 12px 0 4px', whiteSpace: 'pre', color: colors.primary, width: '100%' } }, (line.kind === ' ' ? ' ' : line.kind) + ' ' + line.text))
               if (!picked || row !== high) return [tr]
               return [tr, h('tr', { key: index + ':' + row + ':comment' }, h('td', { colSpan: 3, style: { background: colors.layer } },
-                h(CommentBox, { key: `${low}-${high}`, count: high - low + 1, onAdd: comment, onCancel: clear, review })))]
+                h(CommentBox, { key: `${low}-${high}`, count: high - low + 1, onAdd: note => comment(note, file), onCancel: clear, review })))]
             })
           ]))),
         file.truncated > 0 && h('div', { style: { padding: '6px 14px', fontSize: 12, color: colors.secondary } },
@@ -167,7 +188,7 @@ export function diffTab(react, call, quote = () => false, subscribe = (_listener
     const button = { border: '.5px solid ' + colors.border, background: 'transparent', color: colors.primary, font: 'inherit', fontSize: 12, padding: '4px 12px', borderRadius: 6, cursor: 'pointer' }
     const submit = () => {
       setPhase('sending'); setNotice('')
-      call('submit-review', { session, url, head: value.head, event, body,
+      call('submit-review', { session, url, head: value.head, event, body, language: isZh() ? 'zh' : 'en',
         comments: draft.comments.map(({ path, line, side, startLine, body: note }) => ({ path, line, side, ...(startLine ? { startLine } : {}), body: note })) }).then(reply => {
         if (reply?.submitted) { setDraft({ head: value.head, comments: [] }); setBody(''); setPhase('done'); setNotice(reply.url || ''); return }
         setPhase('editing')
@@ -203,18 +224,19 @@ export function diffTab(react, call, quote = () => false, subscribe = (_listener
    * The diff of one scope (or pull request), read again on `reload`. A reply for another scope is not shown.
    * @param {string} session @param {'uncommitted' | 'branch' | 'pull' | 'compare'} scope @param {string | undefined} url @param {string | undefined} handle
    */
-  function useDiffData(session, scope, url, handle) {
+  function useDiffData(session, scope, url, handle, checkout, selection, projectId) {
     const epoch = useSyncExternalStore(subscribe, getEpoch)
     const [state, setState] = useState(/** @type {{ value?: any, error?: string, loading: boolean, epoch?: number }} */ ({ loading: true }))
     const [nonce, setNonce] = useState(0)
     useEffect(() => {
       let live = true
-      setState(previous => ({ ...previous, loading: true }))
-      ;(scope === 'pull' ? call('pull-diff', { session, url }) : scope === 'compare' ? call('comparison', { session, handle }) : call('diff', { session, scope }))
+      setState({ loading: true })
+      ;(scope === 'pull' ? call('pull-diff', { session, url, projectId }) : scope === 'compare' ? call('comparison', { session, handle }) : call('diff', { session, scope, selection, target: checkout }))
         .then(value => { if (live) setState({ value, loading: false, epoch }) }, error => { if (live) setState({ error: String(error?.message ?? error), loading: false, epoch }) })
       return () => { live = false }
-    }, [session, scope, url, handle, epoch, nonce])
-    const value = ((scope === 'pull' || scope === 'compare') && state.epoch === epoch) || state.value?.scope === scope ? state.value : undefined
+    }, [session, scope, url, handle, checkout, epoch, nonce, selection])
+    const matches = scope === 'pull' || scope === 'compare' ? state.epoch === epoch : state.value?.scope === scope
+    const value = matches ? state.value : undefined
     return { state, value, nonce, epoch, reload: () => setNonce(nonce + 1) }
   }
 
@@ -236,7 +258,7 @@ export function diffTab(react, call, quote = () => false, subscribe = (_listener
       (scope === 'branch' || scope === 'uncommitted') && scopeButton('uncommitted', t('diff.uncommitted')),
       (scope === 'branch' || scope === 'uncommitted') && scopeButton('branch', t('diff.branch')),
       h('span', { style: { flex: 1, minWidth: 8, fontSize: 12, color: scope === 'pull' ? colors.primary : colors.secondary, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }, title: url },
-        scope === 'pull' ? (value?.title ? `#${value.number ?? ''} ${value.title}` + (value.author ? ' · @' + value.author : '') : t('diff.reviewPullRequest'))
+        scope === 'pull' ? (value?.title ? `${value.platform === 'gitlab' ? 'MR !' : '#'}${value.number ?? ''} ${value.title}` + (value.author ? ' · @' + value.author : '') : t('diff.reviewPullRequest'))
           : scope === 'compare' ? t('diff.roundComparison') : value?.base && scope === 'branch' ? t('diff.vs', { base: value.base }) : ''),
       scope === 'pull' && value?.head && value.allowReview !== false && h('button', { type: 'button', 'data-fig-review-draft-toggle': draft.comments.length, 'aria-expanded': panel, onClick: () => setPanel(!panel),
         style: { ...tab, background: panel ? colors.hover : 'transparent', color: colors.primary } }, t('diff.reviewDraft', { count: draft.comments.length })),
@@ -248,21 +270,24 @@ export function diffTab(react, call, quote = () => false, subscribe = (_listener
         asked === 'sent' ? t('diff.sentSeeTheConversation') : asked === 'running' ? t('diff.theSessionIsRunning') : t('diff.couldNotSend')),
       value && value.files?.length > 0 && h('span', { style: { fontSize: 12, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' } },
         h('span', { style: { color: colors.secondary } }, t(totals.files === 1 ? 'diff.files.one' : 'diff.files.other', { files: totals.files })),
-        h('span', { style: { color: colors.added } }, '+' + totals.added), ' ', h('span', { style: { color: colors.deleted } }, '−' + totals.deleted)),
+        !value.files.some(f => f.untracked) && h('span', null, h('span', { style: { color: colors.added } }, '+' + totals.added), ' ', h('span', { style: { color: colors.deleted } }, '−' + totals.deleted))),
       quoted && h('span', { role: 'status', 'data-fig-diff-quoted': quoted, style: { fontSize: 12, whiteSpace: 'nowrap', color: quoted === 'failed' || quoted === 'stale' ? colors.deleted : colors.added } },
         quoted === 'ok' ? t('diff.addedToTheInput') : quoted === 'draft' ? t('diff.addedToTheReviewDraft') : quoted === 'stale' ? t('diff.theDraftIsFromAn') : t('diff.couldNotAddToThe')),
       h('button', { type: 'button', disabled: loading, onClick: reload,
         style: { ...tab, background: 'transparent', color: colors.secondary } }, loading ? t('diff.reading') : t('diff.refresh')))
   }
 
-  function DiffBody({ session, initialScope, url, handle }) {
+  function DiffBody({ session, initialScope, url, handle, checkout, projectId }) {
     const [scope, setScope] = useState(initialScope)
-    const [draft, setDraft] = useReviewDraft(url)
+    const [draft, setDraft] = useReviewDraft(projectId ? undefined : url)
     const [panel, setPanel] = useState(false)
-    const { state, value, nonce, epoch, reload } = useDiffData(session, scope, url, handle)
+    const base = useSyncExternalStore(subscribe, () => scope === 'branch' ? selectionFor(session, checkout) : undefined)
+    const { state, value, nonce, epoch, reload } = useDiffData(session, scope, url, handle, checkout, base, projectId)
+    const [touched, setTouched] = useState(false)
+    const [query, setQuery] = useState('')
     const [selection, setSelection] = useState(/** @type {{ path: string, hunk: number, from: number, to: number } | undefined} */ (undefined))
     const [quoted, setQuoted] = useState('')
-    useEffect(() => { setSelection(undefined); setPanel(false) }, [scope, epoch])
+    useEffect(() => { setSelection(undefined); setPanel(false); setQuoted('') }, [scope, epoch, base, query, touched])
     useEffect(() => { setSelection(undefined) }, [nonce])
     const notice = message => h('div', { style: { padding: 16, fontSize: 13, color: colors.secondary } }, message)
     let content
@@ -276,13 +301,13 @@ export function diffTab(react, call, quote = () => false, subscribe = (_listener
     else if (value.files.length === 0) content = notice(t('diff.noChanges'))
     else {
       const select = (path, hunk, row, extend) => {
+        if (scope === 'pull' && value.allowReview === false) return
         setQuoted('')
         setSelection(current => extend && current && current.path === path && current.hunk === hunk
           ? { ...current, to: Math.max(current.from - MAX_QUOTED_LINES + 1, Math.min(current.from + MAX_QUOTED_LINES - 1, row)) } : { path, hunk, from: row, to: row })
       }
-      const comment = async note => {
-        if (!selection) return
-        const file = value.files.find(each => each.path === selection.path)
+      const comment = async (note, file) => {
+        if (!selection || file.path !== selection.path) return
         const lines = file?.hunks[selection.hunk]?.lines.slice(Math.min(selection.from, selection.to), Math.max(selection.from, selection.to) + 1) ?? []
         if (scope === 'pull') {
           if (value.allowReview === false) return
@@ -299,14 +324,24 @@ export function diffTab(react, call, quote = () => false, subscribe = (_listener
           const current = await call('comparison', { session, handle }).catch(() => undefined)
           if (getEpoch() !== epoch || !current || current.problem || current.head !== value.head || current.base !== value.base) { reload(); return }
         }
-        const ok = lines.length > 0 && quote(session, formatLineComment({ path: selection.path, scope: scope === 'compare' ? 'branch' : scope, base: value.base, lines, comment: note, chinese: isZh() }))
+        const ok = lines.length > 0 && quote(session, formatLineComment({ path: checkout ? checkout + '/' + selection.path : selection.path, scope: scope === 'compare' ? 'branch' : scope, base: value.base, lines, comment: note, chinese: isZh() }))
         setQuoted(ok ? 'ok' : 'failed')
         if (ok) setSelection(undefined)
       }
-      content = value.files.map(file => h(FileDiff, { key: file.path, file, selection, select, comment, clear: () => setSelection(undefined), review: scope === 'pull' }))
+      const needle = query.trim().toLowerCase()
+      const files = value.files.filter(file => (!touched || file.touched) && (!needle || [file.path, file.oldPath].some(path => path?.toLowerCase().includes(needle))))
+      content = files.length ? files.map(file => h(FileDiff, { key: file.path, file, selection, select: scope === 'pull' && value.allowReview === false ? undefined : select, comment, clear: () => setSelection(undefined), review: scope === 'pull',
+        load: value.manifest ? () => call('diff', { session, scope, target: checkout, selection: base, file: file.path, snapshot: value.snapshot }) : undefined })) : notice(t('diff.noMatches'))
     }
     return h('div', { 'data-fig-development-diff': scope, style: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, color: colors.primary } },
+      checkout && h('strong', { style: { padding: '4px 12px', overflowWrap: 'anywhere' } }, checkout),
       h(DiffToolbar, { session, url, scope, setScope, value, loading: state.loading, reload, draft, panel, setPanel, quoted }),
+      value?.manifest && value.files.length > 0 && h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, padding: '6px 12px', fontSize: 12 } },
+        h('input', { type: 'search', value: query, placeholder: t('diff.filter'), 'aria-label': t('diff.filter'), onChange: e => setQuery(/** @type {HTMLInputElement} */ (e.currentTarget).value),
+          style: { flex: '1 1 110px', minWidth: 0, background: 'transparent', border: '1px solid ' + colors.border, borderRadius: 6, padding: '4px 8px', color: colors.primary, font: 'inherit' } }),
+        h('button', { type: 'button', 'aria-pressed': touched, 'data-fig-touched-filter': '', onClick: () => setTouched(!touched), title: t('diff.touchedHint'),
+          style: { ...tab, background: touched ? colors.hover : 'transparent', color: touched ? colors.primary : colors.secondary } }, t('diff.touched') + ' · ' + value.files.filter(file => file.touched).length),
+        value.historyPartial && h('span', { style: { color: colors.secondary } }, t('diff.historyPartial'))),
       scope === 'pull' && panel && value?.head && value.allowReview !== false && h(ReviewPanel, { session, url, value, draft, setDraft }),
       h('div', { style: { flex: 1, minHeight: 0, overflowY: 'auto' } }, content))
   }
@@ -315,7 +350,7 @@ export function diffTab(react, call, quote = () => false, subscribe = (_listener
     const { tab: info } = useTabInfo()
     const parsed = parseDiffAddress(info.contentId ?? info.address ?? '')
     if (!parsed) return null
-    return h(DiffBody, { key: parsed.session + ':' + parsed.scope + ':' + (parsed.url ?? parsed.handle ?? ''), session: parsed.session, initialScope: parsed.scope, url: parsed.url, handle: parsed.handle })
+    return h(DiffBody, { key: JSON.stringify(parsed), checkout: parsed.checkout, session: parsed.session, initialScope: parsed.scope, url: parsed.url, projectId: parsed.projectId, handle: parsed.handle })
   }
 
   /** Registers the tab type and its resource. @param {any} ctx */

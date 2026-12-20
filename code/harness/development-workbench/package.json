@@ -1,8 +1,8 @@
 {
   "name": "@local/dsh-development-workbench",
-  "version": "0.1.0",
+  "version": "0.1.8",
   "private": true,
-  "description": "Development workbench: the current repository, branch, uncommitted and branch changes, and this session's background tasks, docked beside the conversation.",
+  "description": "Development workbench: the current repository, branch, uncommitted and branch changes, and pull requests, as rows of DSH's Session panel Environment section.",
   "type": "module",
   "exports": {
     ".": "./index.js",

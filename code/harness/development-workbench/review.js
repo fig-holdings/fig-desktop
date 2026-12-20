@@ -72,7 +72,11 @@ export async function readReviewRequests(services, cwd, signal, repo) {
       '--json', 'number,title,url,repository,author,updatedAt,isDraft'], timeout)
     if (result.problem) return result
     const list = JSON.parse(result.json)
-    return { requests: (Array.isArray(list) ? list : []).filter(pull => parsePullUrl(pull?.url) && String(pull.repository?.nameWithOwner ?? '').toLowerCase() === repo.toLowerCase()).map(pull => ({
+    return { requests: (Array.isArray(list) ? list : []).filter(pull => {
+      const id = parsePullUrl(pull?.url)
+      return id && id.number === pull.number && `${id.owner}/${id.repo}`.toLowerCase() === repo.toLowerCase() &&
+        String(pull.repository?.nameWithOwner ?? '').toLowerCase() === repo.toLowerCase()
+    }).map(pull => ({
       number: Number(pull.number), title: String(pull.title ?? ''), url: String(pull.url), repo: String(pull.repository?.nameWithOwner ?? ''),
       author: String(pull.author?.login ?? ''), draft: Boolean(pull.isDraft), updatedAt: String(pull.updatedAt ?? '')
     })).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) }

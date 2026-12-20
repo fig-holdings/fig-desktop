@@ -61,6 +61,14 @@ test('a package must be a standard DSH bundle, not take Fig\'s or DSH\'s names, 
   assert.deepEqual(await checkPackage(await pluginPackage(join(root, 'titled'), { fig: { group: 'tools', groupTitle: ' 示例工具 ' } }), release),
     { name: '@team/console', version: '1.0.0', group: 'tools', groupTitle: '示例工具', requires: {} }, 'A group names itself with fig.groupTitle')
   assert.equal((await checkPackage(await pluginPackage(join(root, 'ungrouped'), { fig: { groupTitle: 'x' } }), release)).groupTitle, undefined)
+  assert.deepEqual(await checkPackage(await pluginPackage(join(root, 'english'), { fig: { group: 'tools', groupTitle: '示例工具', groupTitleEn: ' Sample tools ',
+    layer: 'business', plugin: 'notes', pluginTitle: '笔记', pluginTitleEn: 'Notes' } }), release),
+  { name: '@team/console', version: '1.0.0', group: 'tools', groupTitle: '示例工具', groupTitleEn: 'Sample tools', plugin: 'notes', pluginTitle: '笔记', pluginTitleEn: 'Notes', requires: {} },
+  'English titles come from fig.groupTitleEn and fig.pluginTitleEn')
+  const summarized = await checkPackage(await pluginPackage(join(root, 'summary'), { fig: { group: 'tools', summary: ' 做 一件事 ', summaryEn: 'Does one thing', icon: 'M3 6h5l1.5 1.5H17V16H3z' } }), release)
+  assert.deepEqual([summarized.summary, summarized.summaryEn, summarized.icon], ['做 一件事', 'Does one thing', 'M3 6h5l1.5 1.5H17V16H3z'], 'fig.summary, fig.summaryEn and fig.icon reach the Plugins page')
+  for (const icon of ['M3 6"/><script>', 'url(x)', 'M'.repeat(601)])
+    assert.equal((await checkPackage(await pluginPackage(join(root, 'icon-' + icon.length), { fig: { group: 'tools', icon } }), release)).icon, undefined, 'an icon is path data only')
   await assert.rejects(checkPackage(await pluginPackage(join(root, 'fig'), { name: '@local/dsh-attention' }), release), /belongs to Fig or DSH/)
   await assert.rejects(checkPackage(await pluginPackage(join(root, 'dsh'), { name: '@deepseek-ai/dsh-base' }), release), /belongs to Fig or DSH/)
   await assert.rejects(checkPackage(await pluginPackage(join(root, 'engines'), { engines: { dsh: '^0.3.0' } }), release), /excludes DSH 0\.2\.2-rc\.1/)
@@ -345,16 +353,19 @@ test('a Profile descriptor: personal by default, one shell default for both edit
   const home = await tempDir(t, 'fig-profile-')
   const personal = await loadProfile(home)
   assert.equal(personal.edition, 'personal')
-  const allOn = { views: true, figures: true, usage: true, filter: true, sessionGroups: true }
-  assert.deepEqual(personal.shell, { pluginMenuActions: false, pinnedPanels: undefined, activity: allOn })
+  // The needs-attention figures and the project filter are off, 自动化任务 goes in 更多 (user 2026-12-09).
+  const allOn = { views: true, figures: false, usage: true, filter: false, sessionGroups: true }
+  const folded = ['schedules']
+  assert.deepEqual(personal.shell, { pluginMenuActions: false, pinnedPanels: undefined, foldedPanels: folded, activity: allOn })
   assert.deepEqual(parseDescriptor({ edition: 'team' }, 'id').shell, personal.shell, 'A team Profile starts from the same look')
-  assert.deepEqual(parseDescriptor({ shell: { pluginMenuActions: true } }, 'id').shell, { pluginMenuActions: true, pinnedPanels: undefined, activity: allOn }, 'A descriptor can turn DSH\'s rows back on')
+  assert.deepEqual(parseDescriptor({ shell: { pluginMenuActions: true } }, 'id').shell, { pluginMenuActions: true, pinnedPanels: undefined, foldedPanels: folded, activity: allOn }, 'A descriptor can turn DSH\'s rows back on')
   assert.equal((await loadProfile(home)).id, personal.id, 'The id is created once')
   const team = parseDescriptor({ edition: 'team', shell: { pinnedPanels: [taskActivityPanel, 'team-market'] }, coworkOrigin: 'https://cowork.example/x', plugins: ['relative/path'] }, 'id')
-  assert.deepEqual(team.shell, { pluginMenuActions: false, pinnedPanels: [taskActivityPanel, 'team-market'], activity: allOn })
-  // Task activity's parts (Fig Cowork §1): each off only when the descriptor says false; anything else stays on.
-  assert.deepEqual(parseDescriptor({ edition: 'team', shell: { activity: { views: false, figures: false, usage: 'no', filter: false } } }, 'id').shell.activity,
-    { views: false, figures: false, usage: true, filter: false, sessionGroups: true })
+  assert.deepEqual(team.shell, { pluginMenuActions: false, pinnedPanels: [taskActivityPanel, 'team-market'], foldedPanels: folded, activity: allOn })
+  // Task activity's parts (Fig Cowork §1): what the descriptor says as a boolean; anything else takes the default.
+  assert.deepEqual(parseDescriptor({ edition: 'team', shell: { activity: { views: false, figures: true, usage: 'no', filter: 1 } } }, 'id').shell.activity,
+    { views: false, figures: true, usage: true, filter: false, sessionGroups: true })
+  assert.deepEqual(parseDescriptor({ shell: { foldedPanels: [] } }, 'id').shell.foldedPanels, [], 'A descriptor can keep every panel in the sidebar')
   assert.equal(team.coworkOrigin, 'https://cowork.example')
   assert.deepEqual(team.plugins, [], 'Only absolute sources')
   assert.equal(parseDescriptor({ coworkOrigin: 'http://cowork.example' }, 'id').coworkOrigin, undefined, 'https only, but loopback')
@@ -370,6 +381,12 @@ test('the Profile reaches the packages as config, and turns DSH\'s plugin rows o
   const profile = { id: 'p', edition: 'team' as const, dshGeneration: 3, shell: { pluginMenuActions: false }, plugins: [], coworkOrigin: 'https://c.example' }
   const rows = webConfigRows({ startupDirectory: '/w', profile })
   assert.deepEqual(rows.find(row => row.id === 'entry-customization'), { id: 'entry-customization', disabled: true })
+  // DSH 0.3 removed Settings › 内置插件; a row naming it would make DSH warn about a stray entry.
+  for (const id of ['ui-settings-plugins', 'ui-settings-plugin-inventory']) {
+    for (const each of [rows, webConfigRows({ startupDirectory: '/w' })]) assert.ok(!each.some(row => row.id === id), id + ' is gone from DSH')
+  }
+  assert.deepEqual(rows.find(row => row.id === 'session-log-deepseek'), { id: 'session-log-deepseek', disabled: true }, 'No DeepSeek session log upload in the team edition')
+  assert.ok(!webConfigRows({ startupDirectory: '/w' }).some(row => row.id === 'session-log-deepseek'), 'The personal edition keeps DSH\'s upload switch')
   assert.deepEqual((rows.find(row => row.id === 'fig-shell-bridge') as any).config.profile, { id: 'p', edition: 'team', dshGeneration: 3 })
   assert.equal((rows.find(row => row.id === 'fig-skin') as any).config.profile, profile)
   const shown = { ...profile, shell: { pluginMenuActions: true } }
@@ -386,4 +403,23 @@ test('a malformed profile.json is kept as written and leaves the Profile plugins
   assert.equal(descriptor.unreadable, true)
   assert.equal(descriptor.edition, 'personal')
   assert.equal(await readFile(path, 'utf8'), broken, 'The file is not overwritten')
+})
+
+// Review 16 T9: the fixed plugin fixtures must install on every DSH release Fig has verified, as dshEngines() does
+// for the generated ones; otherwise a DSH upgrade refuses them (as 0.3 did the team plugins).
+test('fixed plugin fixtures declare engines.dsh that admit every verified DSH release', async () => {
+  const { readdir } = await import('node:fs/promises')
+  const { verified } = JSON.parse(await readFile(new URL('../harness/dsh-versions.json', import.meta.url), 'utf8'))
+  const root = new URL('./fixtures/', import.meta.url)
+  let checked = 0
+  for (const entry of await readdir(root, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue
+    let manifest: any
+    try { manifest = JSON.parse(await readFile(new URL(`${entry.name}/package.json`, root), 'utf8')) } catch { continue }
+    const range = manifest.engines?.dsh
+    if (!range) continue
+    checked++
+    for (const version of verified) assert.ok(satisfies(version, range), `${entry.name}: ${range} refuses DSH ${version}`)
+  }
+  assert.ok(checked >= 2)
 })

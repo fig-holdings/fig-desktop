@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { deliverPackage } from './package-delivery.mjs'
+import { deliverPackage, loopbackDirect } from './package-delivery.mjs'
 
 // Packages the trial (npm run package:mac). When npm's DSH latest is a release Fig has not verified,
 // it first runs the interface smoke tests against it (once per release) and asks whether to adopt it:
@@ -23,7 +23,7 @@ if (answer && answer !== 'new' && answer !== 'keep') throw new Error('Use --dsh=
 
 /** Runs one command with inherited output; resolves true when it exits 0. */
 const step = (command, commandArgs) => new Promise(resolve => {
-  const child = spawn(command, commandArgs, { cwd: code, stdio: 'inherit' })
+  const child = spawn(command, commandArgs, { cwd: code, stdio: 'inherit', env: loopbackDirect(process.env) })
   child.once('error', () => resolve(false))
   child.once('close', status => resolve(status === 0))
 })

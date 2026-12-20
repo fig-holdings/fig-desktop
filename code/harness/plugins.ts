@@ -36,7 +36,7 @@ export const figPlugins: readonly FigPlugin[] = [
   { name: 'shell-bridge', id: 'fig-shell-bridge', assets: [...page, 'bootstrap.js', 'openai-catalog-bootstrap.js'], entries: ['index'], bundle: false },
   { name: 'side-chat', id: 'fig-side-chat', assets: [...page, ...bundled], entries: ['index'], bundle: true },
   { name: 'project-navigation', id: 'fig-project-navigation', assets: [...page, ...bundled], entries: ['index'], bundle: true },
-  { name: 'composer', id: 'fig-composer', assets: [...page, ...bundled, 'NOTICE', 'LICENSE-dsh-codex-ui'], entries: ['index'], bundle: true },
+  { name: 'composer', id: 'fig-composer', assets: [...page, ...bundled], entries: ['index'], bundle: true },
   { name: 'rule-sources', id: 'fig-rule-sources', assets: [...page, ...bundled], entries: ['index'], bundle: true },
   { name: 'preview', id: 'fig-preview', assets: [...page, ...bundled], entries: ['index'], bundle: true },
   { name: 'skills-dir', id: 'fig-skills', assets: [...host, ...bundled], entries: ['index'], bundle: true },

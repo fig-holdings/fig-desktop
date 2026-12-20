@@ -1,6 +1,6 @@
 // GitHub check runs and legacy commit statuses share one presentation contract.
 export function safeCheckUrl(value) {
-  try { const url = new URL(value); return url.protocol === 'https:' ? url.href : undefined } catch { return undefined }
+  try { const url = new URL(value); return url.protocol === 'https:' && !url.username && !url.password ? url.href : undefined } catch { return undefined }
 }
 export function normalizeCheck(check) {
   const legacy = check?.__typename === 'StatusContext' || Object.hasOwn(check ?? {}, 'state')
@@ -18,6 +18,13 @@ export const activeCheck = check => ['running', 'queued', 'unknown'].includes(ch
 export const failedCheck = check => ['failed', 'timed-out', 'action-required', 'stale'].includes(check.state)
 /** A finished check that does not hold a merge back. */
 export const okCheck = check => ['passed', 'skipped', 'neutral'].includes(check.state)
+/** A list without pageInfo is a sample, not a statement about the entire CI run. */
+export function checkCoverage(pull) {
+  if (pull.checksConfigured === false && !pull.checks?.length) return 'unconfigured'
+  if (pull.checksRead === false || !Array.isArray(pull.checks)) return 'unread'
+  if (!pull.checks.length) return 'empty'
+  return pull.checksComplete === true ? 'complete' : 'partial'
+}
 export function ciSummary(checks) {
   return { total: checks.length, completed: checks.filter(c => !activeCheck(c)).length,
     running: checks.filter(c => c.state === 'running').length, queued: checks.filter(c => c.state === 'queued').length,

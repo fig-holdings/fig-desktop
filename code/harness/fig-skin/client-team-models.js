@@ -238,10 +238,10 @@ export function installTeamModels(ctx, profile, react) {
 // per provider.
 function lockProviderCards(ctx, react, locked) {
   const { createElement: h, useEffect, useState } = react
-  // The Host catalog (dsh-api-session-controller's modelCatalog), as DSH's model picker loads it.
+  // The Host catalog (dsh-api-settings-controller's models.catalog from DSH 0.3), as DSH's model picker loads it.
   let catalog
-  const injected = ctx.inject(['remote', 'remote.session'], scope => {
-    catalog = () => scope.remote.session.modelCatalog()
+  const injected = ctx.inject(['remote', 'remote.models'], scope => {
+    catalog = () => scope.remote.models.catalog()
     scope.effect(() => () => { catalog = undefined })
   })
   function LockedProvider({ provider }) {

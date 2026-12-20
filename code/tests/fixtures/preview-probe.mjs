@@ -26,7 +26,7 @@ export function apply(ctx) {
       let spec; try {spec = ctx.permissionPresets.resolve(current)} catch {}
       return {current, spec, asked, effectiveApproval: ctx.approval.effectivePolicy(value.session)}
     },
-    meta: () => ({available: Boolean(ctx.tools.get('preview')), services: {approval: Boolean(ctx.get('approval')), permissionPresets: Boolean(ctx.get('permissionPresets'))}}),
+    meta: () => ({available: ctx.tools.getAll().some(tool => tool.name === 'preview'), services: {approval: Boolean(ctx.get('approval')), permissionPresets: Boolean(ctx.get('permissionPresets'))}}),
     stats: () => ({asked, waiting: answers.size}),
     answer({id}) {answers.get(id)?.('allowed-once'); answers.delete(id); return true},
     run({id, args}) {
@@ -34,9 +34,7 @@ export function apply(ctx) {
       jobs.set(key, record)
       void (async () => {
         const value = agent(id), signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60000)])
-        const toolSet = await ctx.tools.resolve({agent: value, modelSelection: value.model.current(), signal})
-        try {record.result = (await ctx.tools.execute({agent: value, signal, toolSet, calls: [{type: 'tool_call', id: randomUUID(), name: 'preview', arguments: JSON.stringify(args)}]})).results[0].result}
-        finally {toolSet.dispose()}
+        record.result = (await ctx.tools.execute({agent: value, signal, calls: [{type: 'tool_call', id: randomUUID(), name: 'preview', arguments: JSON.stringify(args)}]})).results[0].result
       })().catch(error => {record.result = {isError: true, error: {message: String(error.message)}}}).finally(() => {record.status = 'done'})
       return {key}
     },

@@ -1,6 +1,6 @@
 import { install, t } from './client-locale.js'
 import { taskActivityPanel as activityPanel } from '../shared/profile-contract.ts'
-import { activityComponents, installActivity, sessionStore } from './client-dynamics.js'
+import { activityComponents, attachDshReading, installActivity, sessionStore } from './client-dynamics.js'
 import { usageStore } from './client-usage.js'
 import { attentionSettings } from './client-preferences.js'
 import { activityExtensions } from './client-extensions.js'
@@ -36,6 +36,11 @@ window.__ModuleLoader__.load({
         // The Profile's edition and Task activity layout, from fig-skin's figProfile once it is there (none in DSH Web).
         const profile = profileHolder()
         ctx.inject(['figProfile'], scope => { profile.attach(scope.figProfile); scope.effect(() => () => profile.attach(undefined)) })
+        // DSH's own read state, cleared when Fig counts a result read (client-dynamics.js).
+        ctx.inject(['uiSession', 'uiSession.sessionStatus'], scope => {
+          attachDshReading(scope.uiSession.sessionStatus)
+          scope.effect(() => () => attachDshReading(undefined))
+        })
         const {ActivityIcon, ActivityPanel} = activityComponents(react, ctx, ctx.figUi, extensions, profile, usage)
         ctx.slots.inject('main', () => ctx.slots.register({name: 'main', key: activityPanel}, ActivityPanel))
         ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({name: 'sidebar.panellist', id: activityPanel, order: -20, label: () => t('main.taskActivity')}, ActivityIcon))

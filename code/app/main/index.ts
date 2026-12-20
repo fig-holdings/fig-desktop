@@ -2,17 +2,23 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { app, dialog, Notification, BrowserWindow, ipcMain, Menu, net, nativeTheme, powerSaveBlocker, safeStorage, shell, type IpcMainInvokeEvent, type MessageBoxOptions, type WebContents } from 'electron'
 import { readFileSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
-import { isAbsolute, join } from 'node:path'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parse } from 'yaml'
 import { DesktopAttention, readAttention, readIdle } from './attention'
 import { NotificationPool } from './notification-pool'
-import { DirectorySettings, existingDirectory } from './directory-settings'
+import { DirectorySettings, existingDirectory, setDefaultWorkspace } from './directory-settings'
 import { directoryErrorText } from './directory-dialogs'
 import { directoryChanger } from './directory-change'
+import { editionFolders, teamDirectorySettings, type TeamDirectoryState } from './team-directories'
+import { legacyProfilesRoot, moveTeamProfiles, profileHome, profilesRoot } from './team-profiles'
 import { planStartup } from './startup-directory'
 import { DshView, frameless } from './dsh-view'
 import { setApplicationMenu } from './app-menu'
+import { startFingerprint } from './dsh-host'
+import { homePointerName, systemSsh } from './devices'
+import { DeviceLinks } from './devices-ipc'
+import { contentHash } from './bundles'
 import { bundlesFor, describeFailure, failedPlugins as failedPluginNames } from './plugin-failure'
 import { deselectBundles } from './web-profile'
 import { loadProfile } from './profile'
@@ -21,8 +27,8 @@ import { localeBootstrap, onUiLanguageChange, setUiLanguage, tr, uiLanguage, uiL
 import { DshService } from './service'
 import { replacedVersion } from './bundle-replacement'
 import { showAbout } from './about'
-import { defaultDshHome, defaultStartup, developmentHost, developmentRendererUrl, dshRelease, dshRuntimeLock, firstRunHome, fixtureCommand, isolatedDataDirectory,
-  profileOverrides, sidebarBrandDisabled, verificationEnvironment } from './dev-overrides'
+import { defaultDshHome, teamDataRoot, defaultStartup, developmentHost, developmentRendererUrl, dshRelease, dshRuntimeLock, firstRunHome, fixtureCommand, isolatedDataDirectory,
+  profileOverrides, sidebarBrandDisabled, sshExecutable, verificationEnvironment } from './dev-overrides'
 import { launchDsh } from '../../harness/dsh-versions'
 import { bundlePlugins, figPlugins } from '../../harness/plugins'
 import pluginUpdateKeys from '../../harness/plugin-update-keys.json'
@@ -34,15 +40,18 @@ import appIcon from '../../../assets/brand/app-icon.png?asset'
 import { IPC, appearancePreference, type ServiceState } from '../shared/protocol'
 import { captureFlag, runCapture } from './capture'
 import { coworkConnection, type CoworkConnection } from './cowork-login'
-import { CoworkSession, coworkVault } from './cowork-session'
+import { CoworkSession, coworkVault, macComputerName } from './cowork-session'
 import { coworkEventLog } from './cowork-events'
-import { EditionController } from './edition-controller'
+import { EditionController, savedPluginChannel } from './edition-controller'
+import { teamPickDefaultPath } from './team-pick'
 import { coworkPluginStatus } from './cowork-plugin-status'
 import { readJsonFile } from '../../harness/shared/atomic-json.ts'
 
 declare const __FIG_INVITE_BUILD__: boolean
 
 const directory = fileURLToPath(new URL('.', import.meta.url))
+/** The content hash of Fig's built plugin folders, read once: part of a background DSH's fingerprint. */
+let buildHash: Promise<string> | undefined
 app.setName('Fig Desktop')
 if (isolatedDataDirectory) app.setPath('userData', isolatedDataDirectory)
 const coworkLog = coworkEventLog(join(app.getPath('userData'), 'cowork', 'events.log'))
@@ -50,6 +59,13 @@ const coworkLog = coworkEventLog(join(app.getPath('userData'), 'cowork', 'events
 let startupDirectory = defaultStartup
 let dshHome = defaultDshHome
 let personalDshHome = defaultDshHome
+// The personal edition's startup folder; a team Profile without its own uses it (team-directories.ts).
+let personalStartup = defaultStartup
+// The folders this launch runs with: the personal ones, or the team Profile's (applyEditionFolders).
+let skillDirectory: string | undefined
+let teamDirectories: TeamDirectoryState | undefined
+/** A default Workspace chosen apart from the startup folder, for the edition about to start; unset, it follows the startup folder (Cowork #62). */
+let ownDefaultWorkspace: string | undefined
 // Replaced at startup once the Cowork connection is read; until then personal, with no Cowork.
 let edition: EditionController
 // The startup folder suggested on first launch while Fig waits for the user's choice; DSH starts afterwards.
@@ -61,6 +77,15 @@ const startupWindowSize = { width: 520, height: 480, minWidth: 390, minHeight: 4
 
 let window: BrowserWindow | undefined
 let service: DshService | undefined
+/** The user's other Macs and their Sessions (multi-device sessions plan), with the workbench page's IPC for them. */
+const devices = new DeviceLinks({
+  userData: app.getPath('userData'), ssh: systemSsh(sshExecutable),
+  connection: () => service?.attentionConnection,
+  teamSelected: () => edition.selected,
+  profileEdition: () => service?.profile?.edition,
+  quitting: () => quitPending,
+  page: () => dshView.view?.webContents
+})
 const coworkStatus = new WeakMap<DshService, { generation: number, sequence: number, inactive: Set<string>, sent: Promise<unknown> }>()
 let attention: DesktopAttention | undefined
 let sleepBlocker: number | undefined
@@ -81,12 +106,15 @@ function setDockMenu(): void {
 
 /** The application menu; built again on a language change. */
 function rebuildMenus(): void {
-  setApplicationMenu({ showAbout: () => void showAbout({ dshRelease }), showSettings, showWindow })
+  setApplicationMenu({ showAbout: () => void showAbout({ dshRelease }), showSettings, showWindow, quitKeepingDsh })
 }
 
 const notifications = new NotificationPool()
 let readyToQuit = false
 let quitPending = false
+/** Quit leaving a background DSH running (multi-device sessions plan); a plain Quit stops it. */
+let keepDshOnQuit = false
+function quitKeepingDsh(): void { keepDshOnQuit = true; app.quit() }
 let retryPending = false
 let pageError: ServiceState | undefined
 // Shown while DSH is stopped for a directory change; not a page error.
@@ -95,8 +123,8 @@ let appearance = appearancePreference()
 
 function startupBackground(): string {
   const dark = appearance === 'system' ? nativeTheme.shouldUseDarkColors : appearance === 'dark'
-  // DSH's built-in application background (--dsw-alias-bg-base).
-  return dark ? '#151517' : '#ffffff'
+  // The workbench canvas (--dsw-alias-bg-base) as fig-skin sets it: Cowork A-2, Cloud White and Graphite.
+  return dark ? '#121417' : '#F5F7FA'
 }
 
 function readDshConfig(home: string, ...path: string[]) {
@@ -264,10 +292,12 @@ async function loadFigPage(surface: BrowserWindow): Promise<void> {
 }
 
 const changeDirectory = directoryChanger({
-  settings: directorySettings, release: dshRelease,
+  settings: () => edition.selected ? teamDirectorySettings(dshHome) : directorySettings,
+  team: () => edition.selected ? {personalStartup} : undefined,
+  release: dshRelease,
   window: () => window, page: () => dshView.view?.webContents,
-  quitting: () => quitPending, ready: () => !edition.busy && !edition.selected && service?.profile?.edition !== 'team' && service?.state.phase === 'ready',
-  current: () => ({startup: startupDirectory, dshHome}),
+  quitting: () => quitPending, ready: () => !edition.busy && service?.state.phase === 'ready',
+  current: () => ({startup: startupDirectory, dshHome, skillDirectory}),
   idle: () => readIdle(service?.attentionConnection),
   defaultWorkspace: () => defaultWorkspacePath(dshHome, dshRelease),
   stop: async kind => {
@@ -330,6 +360,7 @@ async function stopForEditionChange() {
 
 async function launchEdition(home: string) {
   if (quitPending) return
+  devices.sync()
   dshHome = home
   pageError = undefined
   refreshStartupAppearance()
@@ -344,6 +375,7 @@ async function launchEdition(home: string) {
 function createEdition(session?: CoworkSession, config?: CoworkConnection): EditionController {
   return new EditionController({
     userData: app.getPath('userData'),
+    profileHome: profile => profileHome(profile, legacyProfilesRoot(app.getPath('userData')), profilesRoot(teamDataRoot)),
     personalHome: () => personalDshHome,
     profileEdition: () => service?.profile?.edition,
     quitting: () => quitPending,
@@ -356,7 +388,7 @@ function createEdition(session?: CoworkSession, config?: CoworkConnection): Edit
     trash: path => shell.trashItem(path),
     stop: stopForEditionChange,
     launch: launchEdition,
-    changed: sendState,
+    changed: () => { devices.sync(); sendState() },
     log: coworkLog,
     pageChanged: () => {
       const page = dshView.view?.webContents
@@ -370,15 +402,26 @@ const runningVersion = app.getVersion()
 /** The version packaged into this app's path since it started, when packaging replaced it (bundle-replacement.ts). */
 const newerBundle = () => app.isPackaged ? replacedVersion(app.getAppPath(), runningVersion) : Promise.resolve(undefined)
 
+/**
+ * A background DSH adopted from an earlier Fig but started from other plugins, folders or release is restarted
+ * once no Session runs and the window is not in front, so nobody is interrupted (multi-device sessions plan).
+ */
+async function renewStaleDsh(): Promise<void> {
+  const front = () => Boolean(window && !window.isDestroyed() && window.isVisible() && window.isFocused())
+  if (!service?.stale || quitPending || retryPending || edition.busy || front()) return
+  if (!await readIdle(service.attentionConnection).catch(() => false)) return
+  if (service.stale && !front()) await retry()
+}
+
 async function retry(): Promise<void> {
-  if (quitPending || retryPending || edition.busy || edition.screen || !service || ['checking', 'starting', 'stopping'].includes(service.state.phase)) return
+  if (quitPending || retryPending || edition.busy || edition.screen || !service || ['checking', 'starting', 'stopping', 'waiting'].includes(service.state.phase)) return
   retryPending = true
   dshView.cancelRecovery()
   try {
     // DSH cannot start again from a replaced bundle; Retry opens the new version instead.
     const replacement = await newerBundle()
     if (quitPending) return
-    if (replacement) { app.relaunch(); app.quit(); return }
+    if (replacement) { app.relaunch(); quitKeepingDsh(); return }
     refreshStartupAppearance()
     pageError = undefined
     dshView.remove()
@@ -416,15 +459,38 @@ async function resolveFolders(): Promise<void> {
       startupDirectory = configured.startup; dshHome = configured.dshHome; unavailableStartup = configured.unavailableStartup
     } else { dialog.showErrorBox(tr('目录不可用', 'Folder unavailable'), tr('请恢复磁盘连接或目录访问权限后重新打开Fig。现有数据不会被覆盖。', 'Reconnect the disk or restore access to the folder, then open Fig again. Existing data is not overwritten.')); throw error }
   }
-  if (unavailableStartup) await dialog.showMessageBox({type: 'warning', title: tr('启动目录不可用', 'Startup folder unavailable'), message: tr('设置的启动目录当前不可用，本次从默认启动目录运行。', 'The startup folder you set is unavailable. Fig runs from the default startup folder this time.'),
-    detail: tr(`设置的目录：${unavailableStartup}\n本次使用：${startupDirectory}\n\n设置保持不变。恢复磁盘连接或目录访问权限后重新打开Fig即可。`, `Folder you set: ${unavailableStartup}\nUsed this time: ${startupDirectory}\n\nThe setting is unchanged. Reconnect the disk or restore access, then open Fig again.`), buttons: [tr('好', 'OK')]})
+  if (unavailableStartup) await unavailableStartupNotice(unavailableStartup, startupDirectory)
   // The default folder (a fallback for an unavailable saved one, or an isolated instance's) may not exist yet.
   if (!startupChoice) await mkdir(startupDirectory, {recursive: true})
   if (await directorySettings.recoverNotice()) await dialog.showMessageBox({type: 'warning', title: tr('上次迁移未完成', 'Last migration did not finish'), message: tr('上次目录迁移未完成，继续使用原数据目录。', 'The last folder migration did not finish. Fig keeps using the original data folder.'), detail: tr('原数据和迁移记录均已保留。新目录可能包含未完成的副本；重试时请选择空目录。', 'The original data and the migration record are kept. The new folder may hold an incomplete copy; choose an empty folder when you retry.'), buttons: [tr('好', 'OK')]})
 }
 
+/** A saved startup folder that is gone this start: `used` runs instead; the setting is kept. */
+async function unavailableStartupNotice(saved: string, used: string, team = false): Promise<void> {
+  await dialog.showMessageBox({type: 'warning', title: tr('启动目录不可用', 'Startup folder unavailable'),
+    message: team ? tr('协作模式设置的启动目录当前不可用，本次沿用个人模式的启动目录。', 'The team mode\'s startup folder is unavailable. Fig uses the personal mode\'s startup folder this time.')
+      : tr('设置的启动目录当前不可用，本次从默认启动目录运行。', 'The startup folder you set is unavailable. Fig runs from the default startup folder this time.'),
+    detail: tr(`设置的目录：${saved}\n本次使用：${used}\n\n设置保持不变。恢复磁盘连接或目录访问权限后重新打开Fig即可。`, `Folder you set: ${saved}\nUsed this time: ${used}\n\nThe setting is unchanged. Reconnect the disk or restore access, then open Fig again.`), buttons: [tr('好', 'OK')]})
+}
+
+/** The folders of the edition about to start: the personal ones, or the team Profile's own where set (team-directories.ts). */
+async function applyEditionFolders(): Promise<void> {
+  const folders = await editionFolders(edition.selected, dshHome, directorySettings, personalStartup)
+  ;({startup: startupDirectory, skillDirectory, teamDirectories, ownDefaultWorkspace} = folders)
+  // Once per Profile and folder each run, and not awaited: every team launch (start, switch, re-sign-in, the 开发版插件
+  // restart) comes here, and a launch held open by a dialog could still start DSH after a quit (review 15 follow-up).
+  const noticeKey = dshHome + '\0' + folders.unavailableStartup
+  if (folders.unavailableStartup && !unavailableNoticed.has(noticeKey)) {
+    unavailableNoticed.add(noticeKey)
+    void unavailableStartupNotice(folders.unavailableStartup, folders.startup, true)
+  }
+}
+/** The team startup folders already reported unavailable this run (applyEditionFolders). */
+const unavailableNoticed = new Set<string>()
+
 /** The DSH service for the resolved folders, with its state wired to the window. */
 async function createService(): Promise<DshService> {
+  await applyEditionFolders()
   const created = new DshService({
     homeDirectory: dshHome,
     previousDshHome: edition.selected ? undefined : (await directorySettings.read()).previousDshHome,
@@ -432,6 +498,7 @@ async function createService(): Promise<DshService> {
       ? { ...(verificationEnvironment() ?? process.env), FIG_OWNED_JOB_EXE: join(process.resourcesPath, 'fig-win-job.exe') }
       : verificationEnvironment(),
     inviteRuntime: __FIG_INVITE_BUILD__ ? { country: app.getLocaleCountryCode(), fetchArchive: (url, init) => net.fetch(url, init) } : undefined,
+    nodeFallback: __FIG_INVITE_BUILD__ ? undefined : { country: app.getLocaleCountryCode(), fetchArchive: (url, init) => net.fetch(url, init) },
     attentionBootstrap: join(directory, 'shell-bridge/bootstrap.js'),
     modelCatalogBootstrap: join(directory, 'shell-bridge/openai-catalog-bootstrap.js'),
     authorizeTeamRequest: edition.selected ? (profile, request, confirmed) => edition.authorizeTeamRequest(profile, request, confirmed) : undefined,
@@ -439,13 +506,19 @@ async function createService(): Promise<DshService> {
     coworkExpired: profile => edition.check(false, profile),
     coworkLog,
     authorizeLocalJob: (profile, plugin, action) => edition.authorizeLocalJob(profile, plugin, action),
-    confirmTeamAction: (profile, action, target, signal) => edition.confirmTeamAction(profile, action, target, signal),
+    confirmTeamAction: (profile, action, target, signal, signed) => edition.confirmTeamAction(profile, action, target, signal, signed),
     // How the DSH `preview` tool starts this app in capture mode. A development host is Electron started
     // with the app path (process.defaultApp); its renamed runtime reports isPackaged, so that cannot tell.
     previewCommand: { executable: process.execPath, args: process.defaultApp ? [app.getAppPath()] : [] },
     // Read at each launch: the first-run step may set it after the service is created.
     get workingDirectory() { return startupDirectory },
-    skillDirectory: await directorySettings.readSkillDirectory().then(path => path && existingDirectory(path)).catch(() => undefined),
+    skillDirectory, teamDirectories, defaultWorkspaceFollows: !ownDefaultWorkspace,
+    // DSH's default Workspace follows the startup folder unless one was chosen apart from it, in both editions (user
+    // 2026-12-14, Cowork #62): set while no DSH runs on this home. A release or registry format Fig has not verified, or
+    // none yet (DSH writes it on its first start), is left as it is.
+    beforeLaunch: async () => {
+      await setDefaultWorkspace(dshHome, ownDefaultWorkspace ?? startupDirectory, dshRelease).catch(error => console.warn('Default workspace not aligned:', error instanceof Error ? error.message : error))
+    },
     dshVersion: dshRelease,
     dshRuntime: dshRuntimeLock,
     ensureCurrent: async () => {
@@ -464,7 +537,15 @@ async function createService(): Promise<DshService> {
       const descriptor = await loadProfile(home, edition.selected ? undefined : profileOverrides)
       return edition.pluginProfile(home, descriptor)
     },
-    resolveCommand: fixtureCommand
+    resolveCommand: fixtureCommand,
+    // The personal Profile's DSH outlives Fig on macOS (dsh-host.ts); the team Profile depends on servers in this process.
+    host: () => process.platform === 'darwin' && !edition.selected ? {
+      fingerprint: () => startFingerprint(dshHome, { app: app.getVersion(), build: () => buildHash ??= contentHash(directory, figPlugins.map(plugin => plugin.name)),
+        dsh: dshRelease, startup: startupDirectory, skills: () => directorySettings.readSkillDirectory().catch(() => undefined),
+        previous: async () => (await directorySettings.read().catch(() => undefined))?.previousDshHome,
+        brand: sidebarBrandDisabled, overrides: profileOverrides, verification: Boolean(verificationEnvironment()) }),
+      idle: connection => readIdle(connection)
+    } : undefined
   })
   created.on('process-exit', () => dshView.cancelRecovery())
   created.on('confirmed-exit', () => attention?.stop())
@@ -586,7 +667,7 @@ function registerIpc(): void {
     } else await mkdir(path, {recursive: true})
     const target = await existingDirectory(path)
     await directorySettings.saveStartup(target)
-    startupDirectory = target
+    startupDirectory = personalStartup = target
     startupChoice = undefined
     startupChosen(target)
   })
@@ -600,6 +681,8 @@ function registerIpc(): void {
     if (!fromPage(event)) trusted(event)
     return edition.action(action)
   })
+  // 设置 › 设备 and the other devices' Sessions (devices-ipc.ts).
+  devices.registerIpc(fromPage)
   ipcMain.handle(IPC.teamPickFiles, async (event, defaultPath: unknown) => {
     const running = service
     const team = () => fromPage(event) && service === running && running?.profile?.edition === 'team' && dshView.attached
@@ -608,7 +691,7 @@ function registerIpc(): void {
       title: tr('选择要上传到云盘的文件或文件夹', 'Select files or folders to upload'),
       buttonLabel: tr('选择', 'Select'),
       properties: ['openFile', 'openDirectory', 'multiSelections'],
-      defaultPath: typeof defaultPath === 'string' && !defaultPath.includes('\0') && isAbsolute(defaultPath) ? defaultPath : undefined
+      defaultPath: teamPickDefaultPath(defaultPath)
     })
     return !team() || result.canceled ? [] : result.filePaths
   })
@@ -643,8 +726,9 @@ if (captureJob) {
     edition.abortLogin()
     dshView.cancelRecovery()
     window?.hide()
-    void Promise.resolve(service?.stop()).then(() => {
+    void Promise.resolve(keepDshOnQuit ? service?.release() : service?.stop()).then(() => {
       notifications.dispose()
+      devices.stop()
       readyToQuit = true
       app.quit()
     }).catch(error => {
@@ -656,18 +740,32 @@ if (captureJob) {
   for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => app.quit())
   process.on('exit', () => {
     service?.killOnExit()
+    devices.killOnExit()
   })
 
   void app.whenReady().then(async () => {
     syncLanguage()
     await resolveFolders()
     personalDshHome = dshHome
+    personalStartup = startupDirectory
+    // Team Profiles move to ~/.fig-cowork once, before any team DSH starts (team-profiles.ts).
+    const profilesMoved = await moveTeamProfiles(legacyProfilesRoot(app.getPath('userData')), profilesRoot(teamDataRoot)).catch(error => {
+      coworkLog(`team Profiles not moved: ${error instanceof Error ? error.message : String(error)}`); return undefined })
+    if (profilesMoved?.moved.length || profilesMoved?.kept.length) coworkLog(`team Profiles moved to ${profilesRoot(teamDataRoot)}: ${profilesMoved.moved.length}; left in place: ${profilesMoved.kept.length}`)
+    // Tells Fig on the user's other Macs where this Mac's personal DSH home is (devices.ts reads it over SSH).
+    if (!isolatedDataDirectory) await writeFile(join(app.getPath('userData'), homePointerName), personalDshHome, { mode: 0o600 }).catch(() => {})
+    devices.forwardChanges()
     const local = app.getPath('userData')
+    // Cowork's test channel: this Mac's 开发版插件 switch once set (NOTICE 2026-12-13), else on only in an isolated development run.
+    const savedChannel = await savedPluginChannel(local)
     const coworkConfig = coworkConnection(await readJsonFile(join(local, 'cowork-connection.json')), Boolean(isolatedDataDirectory),
-      developmentHost && Boolean(isolatedDataDirectory))
-    // Admin's name for this device: no computer name, which often carries a person's name.
+      typeof savedChannel === 'boolean' ? savedChannel : developmentHost && Boolean(isolatedDataDirectory))
+    // Admin's name for this device stays without the computer name; that goes separately as computerName (NOTICE 2026-12-13),
+    // shown only to the organization's Admin and the member. An isolated data directory or a development or verification
+    // build (which always has one) reports a development Profile.
     const deviceLabel = `Fig Desktop ${app.getVersion()} · ${process.platform === 'darwin' ? 'macOS' : process.platform === 'win32' ? 'Windows' : 'Linux'} ${process.getSystemVersion()} · ${process.arch}`
-    if (coworkConfig) edition = createEdition(new CoworkSession(coworkConfig, coworkVault(local, safeStorage), undefined, undefined, deviceLabel), coworkConfig)
+    if (coworkConfig) edition = createEdition(new CoworkSession(coworkConfig, coworkVault(local, safeStorage), undefined, undefined,
+      { label: deviceLabel, computerName: await macComputerName(), development: developmentHost || Boolean(isolatedDataDirectory) }), coworkConfig)
     app.dock?.setIcon(appIcon)
     refreshStartupAppearance()
     syncLanguage()
@@ -677,6 +775,7 @@ if (captureJob) {
     window = createMainWindow()
     window.on('focus', () => edition.check(true))
     setInterval(() => edition.check(false), 60_000).unref()
+    setInterval(() => void renewStaleDsh(), 30_000).unref()
     registerIpc()
     onUiLanguageChange(() => { rebuildMenus(); setDockMenu(); sendState() })
     rebuildMenus()
@@ -687,12 +786,16 @@ if (captureJob) {
       await new Promise<string>(resolve => { startupChosen = resolve; sendState() })
       startupChosen = undefined
     }
-    if (!await edition.start()) await service.start()
+    const team = await edition.start()
+    // The devices start once the edition is known (the team edition has none).
+    devices.sync()
+    if (!team) await service.start()
   }).catch(error => {
     // Startup before the React surface exists is reported in the process stderr.
     console.error('Fig Desktop could not open its startup window:', errorText(error))
     readyToQuit = true
     service?.killOnExit()
+    devices.killOnExit()
     app.exit(1)
   })
 }

@@ -176,6 +176,12 @@ test('the pi-ai profile serves the catalog through the provider call and passes 
   assert.deepEqual([profile.piProvider.stream(), profile.piProvider.streamSimple()], ['stream', 'streamSimple'])
   assert.deepEqual(await profile.piProvider.auth.apiKey.resolve({ credential: { key: 'token' } }), { auth: { apiKey: 'token' }, source: 'P' })
   assert.deepEqual([profile.headers, profile.retryPolicy, profile.streamIdleTimeoutMs, profile.maxRequestImageBytes], [{ h: '1' }, 'retry', 5, 20 * 1024 * 1024])
+  // DSH 0.3's image budget (llm-pi-ai image-policy): every field it reads is a positive integer, and the per-image
+  // share of the request budget leaves room for an image.
+  for (const field of ['maxRequestImageBytes', 'maxRequestImages', 'imageOffloadCountQuantum', 'requestImageBudgetCount', 'requestImagePixelBudget', 'maxImageBytes'])
+    assert.ok(Number.isSafeInteger(profile[field]) && profile[field] > 0, field)
+  assert.ok(Math.floor(profile.maxRequestImageBytes / profile.requestImageBudgetCount / 4) * 3 >= 1)
+  assert.ok(profile.imageOffloadCountQuantum <= profile.maxRequestImages)
   assert.equal(piProfiles({ provider: 'p', displayName: 'P', baseUrl: '', models, call, retryPolicy: 'retry', streamIdleTimeoutMs: 5 }).get('p').headers.constructor, Object)
   assert.deepEqual(await Promise.all([noStoredAuth.credentials.read(), noStoredAuth.credentials.list(), noStoredAuth.authContext.env(), noStoredAuth.authContext.fileExists()]), [undefined, [], undefined, false])
 })

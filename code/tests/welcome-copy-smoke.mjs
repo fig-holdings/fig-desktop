@@ -22,12 +22,13 @@ async function snapshot(name){
   return '<!doctype html>'+clone.outerHTML
  },shellCss))
 }
+// The account menu's 界面语言 (Fig hides DSH's language row in General settings).
 async function language(english){
- await app.evaluate(({Menu})=>Menu.getApplicationMenu().getMenuItemById('fig-settings').click())
- await page.getByRole('button',{name:english?'通用设置':'General',exact:true}).click()
- await page.locator('button[aria-haspopup="menu"]',{hasText:english?'中文':'English'}).first().click()
- await page.getByRole('menu').last().getByRole('menuitem',{name:english?'English':'中文',exact:true}).click()
- await page.locator('[data-shortcut-modal="settings"]').getByRole('button',{name:english?'Close':'关闭',exact:true}).click()
+ await page.setViewportSize({width:1440,height:900})
+ await page.locator('[data-slot="sidebar"]').first().locator('[data-slot="settings.launcher"] button[data-signed-out]').click()
+ await page.getByRole('menuitem',{name:/^(界面语言|Language)$/}).hover()
+ await page.locator('[role="menu"][data-fig-more="locale"]').getByRole('menuitemradio',{name:english?'English':'简体中文',exact:true}).click()
+ await page.waitForFunction(lang=>document.documentElement.lang.startsWith(lang),english?'en':'zh')
 }
 try{
  app=await launchFig(state.env);page=await workbenchPage(app);page.on('pageerror',e=>errors.push(e.message))

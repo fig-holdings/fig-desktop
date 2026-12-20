@@ -79,12 +79,12 @@ try {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.screenshot({ path: join(evidence, 'plugins.png'), fullPage: true })
   report.checks.listed = true
-  // Switch composer (输入框增强) off; its settings row and the input history go with it.
+  // Switch composer (输入框增强) off; its settings row and the next-step hint go with it.
   await page.getByRole('switch', { name: `启用 ${titles.composer}` }).click()
   await until(async () => !(await manifest()).dsh.profile.bundles.includes('@local/dsh-composer'), { timeout: 60000, message: 'composer still selected' })
   await app.close(); app = undefined
   page = await open()
-  assert.equal(await page.locator('[data-fig-input-history]').count(), 0, 'input history gone')
+  assert.equal(await page.locator('[data-fig-next-step-dock]').count(), 0, 'next-step hint gone')
   // Side chat, another bundle, still opens from the right sidebar.
   await page.getByRole('button', { name: /^(展开右侧栏|打开右侧边栏)$/ }).first().click()
   assert.ok(await page.getByRole('button', { name: /侧边聊天/ }).first().waitFor({ timeout: 20000 }).then(() => true, () => false), 'side chat card present')
@@ -97,22 +97,11 @@ try {
   assert.ok(rows.some(row => row.id === 'fig-instructions'))
   report.checks.configRows = rows.map(row => row.id)
   await page.screenshot({ path: join(evidence, 'plugins-composer-off.png'), fullPage: true })
-  // Settings › 内置插件 names each switched-on package by its title, not by a file:// module path: the bundle's patch
-  // inserts it by package name. Fig's own three packages, patched in by path, are the only file:// rows left.
+  // Settings has no 内置插件 section: plugins are seen and switched on the sidebar Plugins page (titles checked above).
   await app.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('fig-settings').click())
-  await page.getByText('内置插件', { exact: true }).first().click()
-  // Presets open by default; the global inventory, where bundles sit, starts collapsed.
-  await page.getByText('全局插件', { exact: true }).first().click()
-  await page.getByText(titles['provider-grok'], { exact: true }).first().waitFor({ timeout: 20000 })
-  const inventory = await page.locator('[data-shortcut-modal="settings"]').first().innerText()
-  report.checks.settingsMetadataFallbacks = []
-  for (const plugin of bundlePlugins.filter(plugin => plugin.name !== 'composer')) {
-    const localized = inventory.includes(titles[plugin.name])
-    assert.ok(localized || inventory.includes(`@local/dsh-${plugin.name}`), titles[plugin.name] + ' in Settings')
-    if (!localized) report.checks.settingsMetadataFallbacks.push(plugin.name)
-  }
-  assert.equal((inventory.match(/file:\/\/\/[^\n]*node_modules/g) ?? []).length, 0, 'no installed package shown by path')
-  report.checks.settingsTitles = true
+  await page.getByRole('button', { name: '通用设置', exact: true }).waitFor({ timeout: 20000 })
+  assert.equal(await page.locator('[data-shortcut-modal="settings"]').getByText('内置插件', { exact: true }).count(), 0, 'no 内置插件 in Settings')
+  report.checks.noSettingsInventory = true
   await page.keyboard.press('Escape')
   passed = true
   report.status = 'pass'

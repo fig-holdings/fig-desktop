@@ -54,6 +54,11 @@ export async function acceptProfileMigration({evidence, appPath, profile: suppli
   const {source, sessions, records, workspaceId} = await prepareLegacyProfile(profile, fixture)
   const original = await fixtureHashes(fixture)
   await mkdir(target); await mkdir(failed)
+  // A team Profile where Fig ≤0.1.148 kept them (<userData>/cowork/profiles); the first start moves it to the team data
+  // root (<data>/fig-cowork when isolated) with its files (0.1.149, team-profiles.ts).
+  const legacyTeam = join(profile,'cowork/profiles/acceptance-team'), movedTeam = join(profile,'fig-cowork/profiles/acceptance-team')
+  await mkdir(join(legacyTeam,'fig'),{recursive:true})
+  await writeJson(join(legacyTeam,'fig/marker.json'),{team:'acceptance'})
   await writeJson(join(evidence,'fixture-manifest.json'),{source:fixtureSource, sha256:original})
   /** @type {{status:string, scope:string, fixture:object, cases:Record<string,unknown>, error?:string,
    *   isolation:string, actualSignedBinary:string}} */
@@ -121,7 +126,10 @@ export async function acceptProfileMigration({evidence, appPath, profile: suppli
     await wait(async () => (await rpc('/fig-skin','settings/info').catch(()=>undefined))?.dshHome === home,
       'The sandbox did not open the expected data directory')
     const registry = await json(join(home,workspacePath))
-    assert.equal(registry.global.defaultWorkspaceId,workspaceId)
+    // The default Workspace follows the startup folder (user 2026-12-14); the legacy one stays listed with its sessions.
+    const info = await rpc('/fig-skin','settings/info')
+    assert.equal(await realpath(registry.tables.workspaces[registry.global.defaultWorkspaceId]?.path ?? ''), await realpath(info.startup))
+    assert.ok(registry.global.workspaceIds.includes(workspaceId), 'the legacy Workspace stays listed')
     assert.deepEqual(registry.global.pinnedSessionIds,[sessions[1].id])
     const fixtureIds = sessions.map(session=>session.id)
     assert.deepEqual(registry.tables.workspaces[workspaceId].sessionIds.filter(id=>fixtureIds.includes(id)),fixtureIds)
@@ -183,6 +191,9 @@ export async function acceptProfileMigration({evidence, appPath, profile: suppli
   try {
     await open()
     await record('legacyImportAndSourceReadable',await snapshot(source))
+    assert.deepEqual(await json(join(movedTeam,'fig/marker.json')),{team:'acceptance'},'the team Profile moved with its files')
+    await assert.rejects(readFile(join(legacyTeam,'fig/marker.json')),{code:'ENOENT'})
+    await record('teamProfileMovedToTeamDataRoot',true)
     const settingsFiles = [readingPath,preferencesPath,'settings.yaml.imported',webPatch]
     const protectedFiles = [...settingsFiles,workspacePath,...sessions.map(item=>item.path)]
     const bytes = (home,files) => Promise.all(files.map(name=>readFile(join(home,name))))

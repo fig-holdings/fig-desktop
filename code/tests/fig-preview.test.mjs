@@ -62,3 +62,31 @@ test('the preview tool exists only where the shell lends a page capture', async 
   await run({ renderPage: async () => { asked = true } })
   assert.equal(asked, false, 'nothing renders until the tool runs')
 })
+
+test('audit F-13, F-14: the capture runs the approved frozen plan, in folders and a job only this OS user can read', async t => {
+  const { chmod, readFile, stat } = await import('node:fs/promises')
+  const { freezePlan, previewStepPlan } = await import('../harness/shared/preview-policy.ts')
+  const cwd = await tempDir(t, 'fig-preview-'), home = await tempDir(t, 'fig-preview-home-')
+  await writeFile(join(cwd, 'page.html'), '<input id="q">')
+  await mkdir(join(home, 'fig', 'preview'), { recursive: true })
+  await chmod(join(home, 'fig', 'preview'), 0o755)
+  const args = { target: 'page.html', steps: [{ action: 'fill', selector: '#q', text: 'approved' }] }
+  const plan = freezePlan(previewStepPlan(args))
+  // The call's arguments change after approval: what runs is still the approved plan.
+  args.steps = [{ action: 'fill', selector: '#q', text: 'swapped after approval' }, { action: 'press', selector: '#q', key: 'Enter' }]
+  let job, folder
+  const renderPage = async (jobPath, { logPath }) => {
+    job = JSON.parse(await readFile(jobPath, 'utf8'))
+    folder = join(jobPath, '..')
+    assert.equal((await stat(jobPath)).mode & 0o777, 0o600, 'job.json')
+    assert.equal(logPath, join(folder, 'capture.log'))
+    await writeFile(join(folder, 'result.json'), JSON.stringify({ consoleErrors: [], failedRequests: [], externalHosts: [], views: [] }))
+  }
+  await preview(args, cwd, { renderPage, home, authorized: true, plan, expectedTarget: await previewTarget('page.html', cwd, true) })
+  assert.deepEqual(job.steps, [{ action: 'fill', selector: '#q', text: 'approved' }])
+  assert.equal((await stat(join(home, 'fig', 'preview'))).mode & 0o777, 0o700, 'fig/preview')
+  assert.equal((await stat(folder)).mode & 0o777, 0o700, 'the run folder')
+  // No approved plan (null): steps added to the arguments are not planned again.
+  await preview({ target: 'page.html', steps: [{ action: 'waitFor', selector: '#q' }] }, cwd, { renderPage, home, plan: null })
+  assert.equal(job.steps, undefined)
+})

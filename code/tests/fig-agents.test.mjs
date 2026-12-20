@@ -19,6 +19,9 @@ test('external review commands pin read-only tools and transport prompts through
   assert.equal(claude.args[claude.args.indexOf('--tools') + 1], 'Read,Grep,Glob')
   assert.ok(claude.args.includes('--strict-mcp-config'))
   assert.equal(claude.args[claude.args.indexOf('--permission-mode') + 1], 'dontAsk')
+  // F-15: the reviewed folder's project and local settings (hooks, permission rules) are not loaded, and no hook runs.
+  assert.equal(claude.args[claude.args.indexOf('--setting-sources') + 1], 'user')
+  assert.deepEqual(JSON.parse(claude.args[claude.args.indexOf('--settings') + 1]), { disableAllHooks: true })
   assert.throws(() => agentCommand('unknown', '/', '/answer'), /unknown agent/)
 })
 

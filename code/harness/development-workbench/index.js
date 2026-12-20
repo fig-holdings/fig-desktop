@@ -1,24 +1,29 @@
+import { discoverCheckouts, checkoutAt, checkoutContext } from './discovery.js'
+import { checkoutReads, forCheckout } from './checkout-reads.js'
 import { lstat, realpath } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
-import { join, sep } from 'node:path'
+import { join, resolve } from 'node:path'
 import { registerPageRoute } from '../shared/http.js'
-import { aheadBehind, branchBase, readDiff, readRepository, repoContext, repoRoot } from './git.js'
-import { commitInstruction, fingerprint, insideCheckout, parseStatus } from './commit.js'
-import { mergePulls, readPullsByUrl, sortPulls } from './pulls.js'
+import { fromDsh } from '../shared/dsh-plugin.js'
+import { actionTarget, aheadBehind, pushDestination, readDiff, readRepository, repoContext, repoRoot } from './git.js'
+import { commitInstruction } from './commit.js'
+import { validationLedger } from './validation.js'
+import { changedFiles, commitPreview, localPreflight, verifyCommit } from './commit-plan.js'
+import { mergePulls, readPullsByUrl, sortPulls, verifyMerge } from './pulls.js'
 import { readOutputs, SESSION_PULL_LIMIT } from './outputs.js'
-import { fetchInstruction, fixInstruction, fixKinds, mergeInstruction, mergeReady, pullRequestInstruction, pushInstruction,
-  reviewByAgentInstruction, safeBranch } from './actions.js'
-import { addWorktree, parseWorktrees, preparePool, readRegistry, registryPath, removable, updateRegistry, worktreeName } from './worktree.js'
+import { fetchInstruction, fixInstruction, fixKinds, mergeInstruction, pullRequestInstruction, pushInstruction,
+  isSha, parseMergeUrl, reviewByAgentInstruction, safeBranch } from './actions.js'
+import { addWorktree, inspectTrees, parseWorktrees, preparePool, registryPath, treeIdentity, treeSource, updateRegistry, worktreeName } from './worktree.js'
 import { dshHome } from '../shared/dsh-plugin.js'
 import { autofixWatches } from './autofix.js'
-import { homePath, openSessionIn, send as sendTo, withSession as inSession } from './session.js'
+import { deliverAutofix, homePath, openSessionIn, send as sendTo, withSession as inSession } from './session.js'
 import { prefix, route } from './route.js'
 import { githubFor } from './github.js'
 import { failedCheck } from './ci.js'
 import { extensionCall, targetRepo, unavailable, workbenchExtension } from './extension.js'
 import { extensionInstruction, workbenchCoAuthor } from './extension-instructions.js'
 
-export { homePath, route }
+export { homePath, route, changedFiles }
 
 // The 研发工作台's Host half: per Session, repository facts, the changed files of one scope, and the user's pull
 // requests, plus the few writes the card makes itself (worktree add/remove, deleting a merged worktree's branch, and
@@ -50,21 +55,40 @@ export function apply(ctx, config) {
   }
   /** Session id → { at, value }: its pull request lists and when they were last read in full. */
   const pullCache = new Map()
+  const siblings = checkoutReads(), histories = new Map()
   const confirmations = new Map(), comparisons = new Map(), reviewResults = new Map()
-  const extension = workbenchExtension(ctx, config, () => { pullCache.clear(); confirmations.clear(); comparisons.clear(); autofix.dispose() })
+  // One token per action and target: re-reading the list (each refresh, owns(), listed()) must not mint new ones
+  // and push an open confirmation's token out of the bounded map.
+  const tokenFor = new Map()
+  const previews = new Map(), receipts = new Map()
+  const validations = validationLedger(ctx)
+  const windows = new Map()
+  // Serialize removal with Host directory publication, including changes from other Sessions.
+  let removal, moving = 0
+  ctx.on?.('working-directory/access', async ({ signal }, next) => {
+    while (removal) await removal
+    signal.throwIfAborted()
+    moving++
+    try { return await next() } finally { moving-- }
+  })
+  ctx.on?.('workspace/session-unarchiving', async () => { while (removal) await removal })
+  const extension = workbenchExtension(ctx, config, () => { pullCache.clear(); siblings.clear(); confirmations.clear(); tokenFor.clear(); comparisons.clear(); autofix.dispose() })
   /** @param {string} sessionId @param {(tools: { git: any, services: any, directory: string, agent: any }) => Promise<any>} read */
   const withSession = (sessionId, read) => inSession(ctx, sessionId, read)
   const send = (sessionId, text, /** @type {(() => boolean | Promise<boolean>) | undefined} */ allowed = undefined) => sendTo(ctx, sessionId, text, allowed)
-  const binding = (sessionId, services, snapshot = extension.snapshot()) => githubFor(snapshot, sessionId, services)
+  const binding = (sessionId, services, snapshot = extension.snapshot(), /** @type {{ memo?: boolean } | undefined} */ options = undefined) => githubFor(snapshot, sessionId, services, options)
   const freshPull = (sessionId, git, services, url, snapshot = extension.snapshot()) => pullContext(git, services, url, binding(sessionId, services, snapshot))
   async function confirmCowork(action, target, snapshot) {
     if (!config?.nativeCoworkConfirmation) return true
     const team = ctx.get('shellCapabilities')?.coworkTeam
     return !snapshot.signal.aborted && await team?.confirmAction?.({ action, target }).catch(() => false) === true && !snapshot.signal.aborted
   }
-  const autofix = autofixWatches({ ctx, running, withSession, pullContext: (git, services, url, sessionId) => freshPull(sessionId, git, services, url), send,
+  const autofix = autofixWatches({ ctx, running, withSession, pullContext: (git, services, url, sessionId) => freshPull(sessionId, git, services, url),
+    deliver: (sessionId, text, allowed, admit) => deliverAutofix(ctx, sessionId, text, allowed, admit),
     externalInstruction: (agent, pull, kind, chinese) => extensionPrompt(extension.snapshot(), agent, 'fix', { url: pull.url, head: pull.head, kind }, chinese) })
   ctx.effect(() => extension.dispose)
+  ctx.effect(() => () => { autofix.dispose(); for (const window of windows.values()) window.abort(); windows.clear() })
+  ctx.on?.('workspace/session-archived', ({ sessionId }) => autofix.archive(sessionId))
   ctx.provide('figDevelopment', extension.service)
 
   // Do not build instructions for a name supplied by the page. Match the exact admitted definition of a signed extension tool.
@@ -72,13 +96,12 @@ export function apply(ctx, config) {
     const definition = snapshot.extension?.tools?.[action]
     const tools = ctx.get('tools')
     if (!definition || !/^[a-zA-Z][\w-]{0,79}$/.test(definition.name ?? '') || !tools || !agent || snapshot.signal.aborted) return undefined
-    const signal = AbortSignal.any([snapshot.signal, AbortSignal.timeout(5000)])
-    const admitted = await tools.resolve({ agent, signal, modelSelection: agent.model.current() }).catch(() => undefined)
-    if (!admitted) return undefined
-    try {
-      if (signal.aborted || admitted.view(agent).get(definition.name) !== definition) return undefined
-      return extensionInstruction({ action, tool: definition.name, target, chinese, data })
-    } finally { admitted.dispose() }
+    // DSH 0.3 removed tools.resolve(): the entries the Agent's next step would declare are ToolStep.capture's.
+    const { ToolStep } = await fromDsh('@deepseek-ai/dsh-tools/pipeline')
+    let declared = false
+    try { declared = ToolStep.capture(tools, agent).declares(definition) } catch { return undefined }
+    if (!declared || snapshot.signal.aborted) return undefined
+    return extensionInstruction({ action, tool: definition.name, target, chinese, data })
   }
 
   function remember(map, value) {
@@ -89,22 +112,90 @@ export function apply(ctx, config) {
   }
   function decorateAction(action, target) {
     if (!action) return undefined
+    const key = JSON.stringify([target, action.id, action.version, action.label])
+    const known = tokenFor.get(key), entry = known && confirmations.get(known)
+    if (entry && !entry.result && entry.expires - Date.now() > 60_000) return { ...action, token: known }
     const token = remember(confirmations, { ...target, action })
+    while (tokenFor.size >= 256) tokenFor.delete(tokenFor.keys().next().value)
+    tokenFor.set(key, token)
     return { ...action, token }
   }
 
   async function mayUsePull(snapshot, sessionId, git, services, original, action) {
     if (snapshot.signal.aborted) return false
     const current = await freshPull(sessionId, git, services, original.url, snapshot)
-    if (current.refused || current.pull.head !== original.head || current.pull.source !== original.source) return false
+    if (current.refused || current.pull.head !== original.head || current.pull.source !== original.source || current.pull.branch !== original.branch ||
+      current.pull.base !== original.base || current.pull.headRepository !== original.headRepository || current.pull.pushHash !== original.pushHash) return false
+    if (action === 'fix' && (!current.pull.open || !current.pull.current || !current.aligned)) return false
+    if (action === 'merge' && !current.pull.open) return false
     if (current.pull.source !== 'extension') return true
     return !snapshot.signal.aborted && current.pull.policy?.allowed.includes(action) === true
   }
   const handlers = {
-    status: sessionId => once('status:' + sessionId, async () => ({ ...await readStatus(ctx, sessionId), githubSource: extension.snapshot().mode })),
+    status: (sessionId, target, selection) => once(JSON.stringify(['status', sessionId, target, selection]), async () => {
+      const status = await readStatus(ctx, sessionId, target, () => handlers.outputs(sessionId), selection)
+      const receipt = receipts.get(sessionId)
+      let commitResult
+      if (receipt && receipt.root === status.repository?.root && receipt.branch === status.repository?.branch && !target) {
+        if (!receipt.result && Date.now() - receipt.at < 30 * 60_000) {
+          const result = await withSession(sessionId, ({ git }) => verifyCommit(git, receipt)).catch(() => ({ state: 'unknown' }))
+          if (result.state !== 'unchanged') receipt.result = result
+        }
+        if (!receipt.result?.head || receipt.result.head === status.repository.head) {
+          commitResult = receipt.result ?? { state: Date.now() - receipt.at < 30 * 60_000 ? 'sent' : 'unknown' }
+        }
+      }
+      const checks = status.repository && !status.candidates && !target ? await validations(sessionId, status.repository.root, withSession) : []
+      const batch = status.candidates && !target ? randomUUID() : undefined
+      if (batch) siblings.begin(batch, sessionId, extension.snapshot().epoch)
+      return { ...status, batch, checks, commitResult, githubSource: extension.snapshot().mode }
+    }),
     'extension-state': () => { const { epoch, mode } = extension.snapshot(); return { epoch, mode } },
-    outputs: sessionId => once('outputs:' + sessionId, () => readOutputs(ctx.get('sessionController'), sessionId, AbortSignal.timeout(30_000))),
-    diff: (sessionId, scope) => once(`diff:${sessionId}:${scope}`, () => withSession(sessionId, async ({ git }) => readDiff(git, scope))),
+    outputs: sessionId => once('outputs:' + sessionId, () => readOutputs(ctx.get('sessionController'), sessionId, AbortSignal.timeout(30_000), histories)),
+    'checkout-pulls': (sessionId, target, batch) => withSession(sessionId, async ({ git, directory, services }) => {
+      const checkout = await checkoutAt(directory, target, git)
+      if (!checkout) return { problem: 'not-repository' }
+      const context = await repoContext(checkout.git, { root: checkout.root, branch: true, origin: true, head: true })
+      if (!context?.remote) return { problem: 'no-remote' }
+      const { branch, remote } = context
+      const snapshot = extension.snapshot(), github = binding(sessionId, services, snapshot, { memo: true }), repo = await github.findRepo(remote)
+      const signal = AbortSignal.any([snapshot.signal, AbortSignal.timeout(30_000)])
+      if (!repo) return snapshot.mode === 'local' ? { problem: 'not-github' } : unavailable()
+      const source = github.project ? 'gitlab' : await github.source(repo)
+      if (!source || signal.aborted) return unavailable()
+      const shared = (kind, load) => siblings.read(batch, sessionId, snapshot.epoch, JSON.stringify([source, repo, kind]), load)
+      const list = await shared('list', () => github.list(checkout.root, null, repo, signal))
+      if (!list.pulls || signal.aborted) return list.problem ? list : unavailable()
+      // Only resolve history for this repository. This read never enters the action cache.
+      const [history, policy, requested] = await Promise.all([handlers.outputs(sessionId).catch(() => ({ pullUrls: [] })),
+        github.sessionPolicy(repo, branch, context.head),
+        shared('requests', () => github.project ? github.project.requests() : github.requests(checkout.root, repo, signal)).catch(() => ({ problem: 'failed' }))])
+      const urls = [...new Set([...(policy?.linkedPulls ?? []), ...history.pullUrls])]
+        .filter(url => repo && targetRepo(url) === repo).slice(0, SESSION_PULL_LIMIT)
+      const missing = urls.filter(url => !list.pulls.some(row => row.url === url))
+      const extra = missing.length ? await shared(missing, () => github.byUrl(checkout.root, null, repo, missing, signal)) : undefined
+      if (signal.aborted) return unavailable()
+      const rows = forCheckout([...list.pulls, ...(extra?.fresh ?? [])], repo, branch)
+      return { root: checkout.root, branch, head: context.head, repo, project: github.project?.project, epoch: snapshot.epoch,
+        requests: requested.requests ?? [], requestsUnavailable: Boolean(requested.problem),
+        session: rows.filter(p => p.current || urls.includes(p.url)), pulls: rows.filter(p => !p.current && !urls.includes(p.url)) }
+    }),
+    openCheckout: (sessionId, target, root) => exclusive('act:' + sessionId, 'openCheckout:' + root, () => withSession(sessionId, async ({ git, directory }) => {
+      if (await repoRoot(git, { strict: true })) return { refused: 'changed' }
+      const { candidates } = await discoverCheckouts(directory, git)
+      if (!candidates.some(candidate => candidate.path === target)) return { refused: 'changed' }
+      const checkout = await checkoutAt(directory, target, git)
+      if (!checkout || checkout.root !== root) return { refused: 'changed' }
+      return openSessionIn(ctx, sessionId, checkout.root)
+    })),
+    diff: (sessionId, scope, target, options) => once(JSON.stringify(['diff', sessionId, scope, target, options]), () => withSession(sessionId, async ({ git, directory }) => {
+      const checkout = target ? await checkoutAt(directory, target, git) : { git }
+      if (!checkout) return { repository: false, scope, files: [] }
+      const diff = await readDiff(checkout.git, scope, options)
+      if (!('manifest' in diff) || !diff.manifest) return diff
+      const { files, partial } = await markTouched(sessionId, diff.root, diff.files, 'oldPath')
+      return { ...diff, historyPartial: partial, files }
+    })),
     /**
      * 关联 PR: this Session's pull requests (links in its `gh pr …` results, and its branch's), from any repository and
      * in any state, then the user's other open ones in this repository. `checks`: re-read only these addresses.
@@ -114,45 +205,67 @@ export function apply(ctx, config) {
       return once(`pulls:${snapshot.epoch}:${sessionId}:${force ? 'full' : ''}:${checks.join(' ')}`, () => withSession(sessionId, async ({ git, services }) => autofix.withAutofix(sessionId, await (async () => {
       const root = await repoRoot(git)
       if (root === null) return { problem: 'not-repository' }
-      const github = binding(sessionId, services, snapshot)
+      const github = binding(sessionId, services, snapshot, { memo: true })
       const { branch, remote, head } = /** @type {any} */ (await repoContext(git, { root, branch: true, origin: true, head: true }))
       const repo = await github.findRepo(remote)
       const signal = AbortSignal.any([snapshot.signal, AbortSignal.timeout(60_000)])
+      if (github.project) {
+        const project = github.project
+        const [list, requested] = await Promise.all([project.list(branch), project.requests()])
+        if (!list.pulls || snapshot.signal.aborted) return unavailable()
+        const current = list.pulls.filter(p => p.current && p.open).slice(0, SESSION_PULL_LIMIT)
+        const session = await Promise.all(current.map(async p => {
+          const review = await project.reviews(p.url)
+          return { ...p, review: review?.problem ? undefined : review, reviewUnavailable: Boolean(review?.problem) }
+        }))
+        if (snapshot.signal.aborted) return unavailable()
+        return { root, session: sortPulls([...session, ...list.pulls.filter(p => !p.open && p.current)]), pulls: sortPulls(list.pulls.filter(p => !p.current)), requests: requested.requests ?? [],
+          requestsUnavailable: Boolean(requested.problem), project: project.project, branch, head, epoch: snapshot.epoch, readAt: Date.now() }
+      }
+      if (!repo && snapshot.mode !== 'local') return { ...unavailable(), extensionUnavailable: true }
       const stored = pullCache.get(sessionId)
       const cached = stored?.root === root && stored?.branch === branch && stored?.repo === repo && stored?.head === head ? stored : undefined
       if (!force && !checks.length && cached && Date.now() - cached.at < PULLS_FRESH_MS) return cached.value
       // Checks running: re-read just those pull requests into the cached lists; the lists keep their full-read time.
       if (snapshot.mode === 'local' && checks.length && cached?.value?.pulls && Date.now() - cached.at < PULLS_FULL_MS) {
         const update = await github.byUrl(root, branch, repo, checks, signal)
-        if (update.problem) return update
+        if (update.problem || update.missing?.length || !update.fresh || checks.some(url => !update.fresh.some(row => row.url === url))) {
+          pullCache.delete(sessionId)
+          return { problem: update.problem ?? 'failed', clear: true }
+        }
         const closed = update.fresh.filter(pull => !pull.open).map(pull => pull.url)
         // A checks poll does not re-read reviews: each re-read row keeps the review it had.
-        const fresh = update.fresh.map(pull => ({ ...pull, review: cached.value.session.find(row => row.url === pull.url)?.review }))
-        const value = { ...cached.value, session: mergePulls(cached.value.session, fresh), pulls: mergePulls(cached.value.pulls, update.fresh, closed), readAt: Date.now() }
+        const fresh = update.fresh.map(pull => ({ ...pull, review: cached.value.session.find(row => row.url === pull.url && row.head === pull.head)?.review }))
+        const value = { ...cached.value, session: mergePulls(cached.value.session, fresh), pulls: mergePulls(cached.value.pulls, update.fresh, closed) }
         pullCache.set(sessionId, { at: cached.at, root, branch, repo, head, value })
         return value
       }
       const [list, history, policy] = await Promise.all([github.list(root, branch, repo, signal),
         handlers.outputs(sessionId).catch(() => ({ pullUrls: [] })), github.sessionPolicy(repo, branch, head)])
-      if (list.problem && snapshot.mode === 'local') return list
+      if (list.problem) return snapshot.mode === 'local' ? list : { ...unavailable(), extensionUnavailable: true }
       if (snapshot.signal.aborted) return unavailable()
       const rows = list.pulls ?? []
       const listed = new Map(rows.map(pull => [pull.url, pull]))
-      const wanted = [...new Set([...(policy?.linkedPulls ?? []), ...rows.filter(pull => pull.current).map(pull => pull.url), ...history.pullUrls])].slice(0, SESSION_PULL_LIMIT)
+      const wanted = [...new Set([...rows.filter(pull => pull.current).map(pull => pull.url), ...(policy?.linkedPulls ?? []), ...history.pullUrls])].slice(0, SESSION_PULL_LIMIT)
       const read = await github.byUrl(root, branch, repo, wanted.filter(url => !listed.has(url)), signal)
       if (read.problem) return read
       const byUrl = new Map([...rows, ...read.fresh].map(pull => [pull.url, pull]))
       const found = sortPulls(wanted.map(url => byUrl.get(url)).filter(Boolean))
       // Reviews of this Session's open pull requests, and pull requests waiting for the user's review, on full reads only.
       const [session, requests] = await Promise.all([
-        Promise.all(found.map(async pull => !pull.open ? pull : { ...pull, review: await github.reviews(root, pull.url, signal).then(review => review.problem ? undefined : review, () => undefined) })),
+        Promise.all(found.map(async pull => {
+          if (!pull.open) return pull
+          const review = await github.reviews(root, pull.url, signal).catch(() => undefined)
+          return { ...pull, review: review?.problem ? undefined : review, reviewUnavailable: !review || Boolean(review.problem) }
+        })),
         github.requests(root, repo, signal).catch(() => ({ problem: 'failed' }))])
       if (snapshot.signal.aborted) return unavailable()
       const mine = new Set(session.map(pull => pull.url))
-      const decorate = pull => pull.source !== 'extension' ? pull : { ...pull, policy: pull.policy && { ...pull.policy,
+      const decorate = pull => pull.source !== 'extension' ? pull : { ...pull, linked: policy?.linkedPulls.includes(pull.url), policy: pull.policy && { ...pull.policy,
         actions: pull.policy.actions.map(action => decorateAction(action, { sessionId, root, repo: pull.repo, head: pull.head, url: pull.url, epoch: snapshot.epoch })) } }
-      const value = { session: session.map(decorate), pulls: rows.filter(pull => !mine.has(pull.url)).map(decorate), requests: /** @type {any} */ (requests).requests ?? [], readAt: Date.now(),
-        ...snapshot.mode !== 'local' ? { epoch: snapshot.epoch, extensionUnavailable: Boolean(list.problem), sessionPolicy: policy && {
+      const value = { root, branch, head, repo, session: session.map(decorate), pulls: rows.filter(pull => !mine.has(pull.url)).map(decorate), requests: /** @type {any} */ (requests).requests ?? [],
+        requestsUnavailable: Boolean(requests.problem), readAt: Date.now(),
+        ...snapshot.mode !== 'local' ? { epoch: snapshot.epoch, sessionPolicy: policy && {
           ...policy, deliver: decorateAction(policy.deliver, { sessionId, root, repo, branch, head, epoch: snapshot.epoch }) } } : {} }
       if (snapshot.mode === 'local') pullCache.set(sessionId, { at: Date.now(), root, branch, head, repo, value })
       return value
@@ -165,7 +278,7 @@ export function apply(ctx, config) {
       const context = await freshPull(sessionId, git, services, payload.url, snapshot)
       if (context.refused) return context
       if (!context.pull.open || !(fixKinds(context.pull).includes(payload.kind) || (payload.kind === 'review' && payload.threads))) return { refused: 'changed' }
-      if (payload.head && payload.head !== context.pull.head) return { refused: 'changed' }
+      if (payload.head !== context.pull.head || !context.aligned) return { refused: 'changed' }
       if (!context.pull.current) return { refused: 'off-branch' }
       let threads
       if (payload.kind === 'review' && payload.threads) {
@@ -182,75 +295,49 @@ export function apply(ctx, config) {
         const instruction = await extensionPrompt(snapshot, agent, 'fix', { url: payload.url, head: context.pull.head, kind: payload.kind }, payload.chinese, { threads, logs })
         return instruction ? send(sessionId, instruction, () => mayUsePull(snapshot, sessionId, git, services, context.pull, 'fix')) : { refused: 'not-authorized' }
       }
-      return send(sessionId, fixInstruction({ pull: context.pull, kind: payload.kind, root: context.root, chinese: payload.chinese, threads }), () => !snapshot.signal.aborted)
+      return send(sessionId, fixInstruction({ pull: context.pull, kind: payload.kind, root: context.root, chinese: payload.chinese, threads }), () => mayUsePull(snapshot, sessionId, git, services, context.pull, 'fix'))
     })),
-    /** The head to lock and the methods the repository allows, read when 合并… opens. */
+    /** The head to lock and the methods the repository allows, read when 合并… opens. Local repositories only: an extension's are merged on their platform. */
     mergeOptions: (sessionId, url) => withSession(sessionId, async ({ git, services }) => {
       if (!await owns(sessionId, url)) return { refused: 'unknown-pull' }
       const snapshot = extension.snapshot()
       const context = await freshPull(sessionId, git, services, url, snapshot)
       if (context.refused) return context
-      if (context.pull.source === 'extension' && !context.pull.policy?.allowed.includes('merge')) return { refused: 'not-authorized' }
-      if (!mergeReady(context.pull).ok) return { refused: 'not-ready' }
+      if (context.pull.source === 'extension') return { refused: 'not-authorized' }
+      if (!safeBranch(context.pull.branch) || !safeBranch(context.pull.base) || !await verifyMerge(services, context.root, context.pull, snapshot.signal)) return { refused: 'check-platform' }
       const allowed = await binding(sessionId, services, snapshot).mergeMethods(context.root, context.pull.repo, AbortSignal.any([snapshot.signal, AbortSignal.timeout(20_000)]))
       if (snapshot.signal.aborted) return unavailable()
       if (allowed.problem) return allowed
-      return { head: context.pull.head, methods: allowed.methods }
+      const { head, branch, base } = context.pull
+      if (!allowed.methods?.length) return { refused: 'check-platform' }
+      return { head, branch, base, methods: allowed.methods, canDelete: context.sameRepo && Boolean(context.pull.pushHash) }
     }),
     /** 合并…: at exactly the head the dialog showed, by a method the repository allows. */
-    merge: (sessionId, payload) => exclusive('act:' + sessionId, 'merge', () => withSession(sessionId, async ({ git, services, agent }) => {
+    merge: (sessionId, payload) => exclusive('act:' + sessionId, 'merge', () => withSession(sessionId, async ({ git, services }) => {
       if (!await owns(sessionId, payload.url)) return { refused: 'unknown-pull' }
       const snapshot = extension.snapshot()
       const context = await freshPull(sessionId, git, services, payload.url, snapshot)
       if (context.refused) return context
-      if (context.pull.source === 'extension' && (!context.pull.policy?.allowed.includes('merge') || payload.deleteBranch)) return { refused: 'not-authorized' }
-      if (!mergeReady(context.pull).ok) return { refused: 'not-ready' }
-      if (context.pull.head !== payload.head) return { refused: 'changed' }
+      if (context.pull.source === 'extension') return { refused: 'not-authorized' }
+      if (context.pull.head !== payload.head || context.pull.branch !== payload.branch || context.pull.base !== payload.base) return { refused: 'changed' }
       const allowed = await binding(sessionId, services, snapshot).mergeMethods(context.root, context.pull.repo, AbortSignal.timeout(20_000))
       if (allowed.problem) return allowed
       if (!allowed.methods.includes(payload.method)) return { refused: 'changed' }
-      if (context.pull.source === 'extension') {
-        const instruction = await extensionPrompt(snapshot, agent, 'merge', { url: payload.url, head: payload.head, method: payload.method }, payload.chinese)
-        return instruction ? send(sessionId, instruction, () => mayUsePull(snapshot, sessionId, git, services, context.pull, 'merge')) : { refused: 'not-authorized' }
-      }
-      if (payload.deleteBranch && !safeBranch(context.pull.branch)) return { refused: 'branch-name' }
-      return send(sessionId, mergeInstruction({ pull: context.pull, method: payload.method, head: payload.head, deleteBranch: payload.deleteBranch, chinese: payload.chinese }), () => !snapshot.signal.aborted)
+      if (!safeBranch(context.pull.branch) || !safeBranch(context.pull.base) || payload.deleteBranch && (!context.sameRepo || !context.pull.pushHash)) return { refused: 'branch-name' }
+      if (!await verifyMerge(services, context.root, context.pull, snapshot.signal)) return { refused: 'check-platform' }
+      return send(sessionId, mergeInstruction({ pull: context.pull, root: context.root, method: payload.method, head: payload.head, deleteBranch: payload.deleteBranch, chinese: payload.chinese }),
+        () => mayUsePull(snapshot, sessionId, git, services, context.pull, 'merge'))
     })),
     /** 工作树: the repository's worktrees, which the Session is in, and which Fig may remove. */
-    worktrees: sessionId => withSession(sessionId, async ({ git, directory }) => {
-      // Worktrees share the repository's config: its clean/process filters stay off here too, as for 改动.
-      const context = await repoContext(git, { branch: true, upstream: true, filters: true })
-      if (!context) return { worktrees: [] }
-      const { branch, upstream, filters } = context
-      const list = parseWorktrees((await git(['worktree', 'list', '--porcelain', '-z'])).stdout)
-      const records = await readRegistry(registryPath(dshHome()))
-      const workspaces = ctx.get('workspaceRegistry')
-      const archived = new Set(workspaces?.archivedSessionIds ?? [])
-      const known = new Set((workspaces?.list?.() ?? []).flatMap(workspace => [...(workspace.sessionIds ?? [])]))
-      const cwd = await realpath(directory).catch(() => directory)
-      const reals = await Promise.all(list.map(entry => realpath(entry.path).catch(() => entry.path)))
-      // The Session is in the worktree whose path is the longest prefix of its directory (the pool sits inside the main checkout).
-      const mine = reals.filter(path => cwd === path || cwd.startsWith(path + sep)).sort((a, b) => b.length - a.length)[0]
-      const base = await branchBase(git, branch, upstream)
-      return { base, worktrees: await Promise.all(list.map(async (entry, index) => {
-        const path = reals[index]
-        const record = records.find(each => each.path === path)
-        const status = entry.prunable ? { exitCode: 0, stdout: '' } : await git(['-C', path, 'status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=dirty'], [0, 128], filters)
-        const dirty = status.exitCode !== 0 || status.stdout.trim().length > 0
-        const ownerOpen = record !== undefined && known.has(record.sessionId) && !archived.has(record.sessionId)
-        const verdict = removable(entry, { record, dirty, current: path === mine, ownerOpen, main: index === 0 })
-        const merged = Boolean(verdict.ok && entry.branch && base) && (await git(['merge-base', '--is-ancestor', entry.branch, base], [0, 1, 128])).exitCode === 0
-        return { path, display: homePath(path), branch: entry.branch, detached: entry.detached, main: index === 0, dirty, current: path === mine,
-          fig: Boolean(record), session: record?.sessionId, ownerOpen, removable: verdict, merged }
-      })) }
-    }),
+    worktrees: sessionId => withSession(sessionId, ({ git }) => inspectTrees(ctx, sessionId, git, registryPath(dshHome()), homePath)),
     /** 在新工作树中开新会话…: a new branch from HEAD or the comparison base, in the pool, with a new Session in it. */
     createWorktree: (sessionId, payload) => exclusive('worktree:' + sessionId, 'createWorktree', () => withSession(sessionId, async ({ git }) => {
-      const state = await branchState(git)
-      if (state.refused && state.refused !== 'no-remote') return state
+      const state = await treeSource(git)
+      if (!state) return { refused: 'detached' }
       if (!safeBranch(payload.branch)) return { refused: 'branch-name' }
       if ((await git(['rev-parse', '--verify', '--quiet', 'refs/heads/' + payload.branch], [0, 1, 128])).exitCode === 0) return { refused: 'exists' }
-      const from = payload.from === 'base' ? await branchBase(git, state.branch ?? null, state.upstream ?? null) : state.head
+      if (state.token !== payload.token) return { refused: 'changed' }
+      const from = payload.from === 'base' ? state.baseHead : state.head
       if (!from) return { refused: 'base' }
       return makeWorktree(sessionId, git, state.root, { branch: payload.branch, from }, payload.message || undefined)
     })),
@@ -264,17 +351,19 @@ export function apply(ctx, config) {
       if (!pull.open) return { refused: 'changed' }
       if (pull.source === 'extension' && !pull.policy?.allowed.includes('pull-worktree')) return { refused: 'not-authorized' }
       if (pull.current) return { refused: 'on-branch' }
+      if (!isSha(pull.head) || payload.head !== pull.head || payload.branch !== pull.branch || (payload.fix && !pull.pushHash)) return { refused: 'changed' }
       if (!context.sameRepo) return { refused: 'other-repo' }
       if (!safeBranch(pull.branch)) return { refused: 'branch-name' }
       const taken = parseWorktrees((await git(['worktree', 'list', '--porcelain', '-z'])).stdout).find(entry => entry.branch === pull.branch)
       if (taken) return { refused: 'checked-out', path: homePath(taken.path) }
-      const local = (await git(['rev-parse', '--verify', '--quiet', 'refs/heads/' + pull.branch], [0, 1, 128])).exitCode === 0
-      const tracked = (await git(['rev-parse', '--verify', '--quiet', 'refs/remotes/origin/' + pull.branch], [0, 1, 128])).exitCode === 0
+      const local = (await git(['rev-parse', '--verify', '--quiet', 'refs/heads/' + pull.branch], [0, 1, 128])).stdout.trim()
+      const tracked = (await git(['rev-parse', '--verify', '--quiet', 'refs/remotes/origin/' + pull.branch], [0, 1, 128])).stdout.trim()
       if (!local && !tracked) return { refused: 'not-fetched' }
+      if ((local || tracked) !== pull.head) return { refused: 'changed' }
       // The new Session starts without a message until it receives its own authorization from the extension.
       const kind = payload.fix && pull.source !== 'extension' ? fixKinds(pull)[0] : undefined
       const opened = await makeWorktree(sessionId, git, context.root, local ? { branch: pull.branch, existing: true } : { branch: pull.branch, track: 'origin/' + pull.branch },
-        path => kind ? fixInstruction({ pull, kind, root: path, chinese: payload.chinese }) : undefined)
+        path => kind ? fixInstruction({ pull, kind, root: path, chinese: payload.chinese }) : undefined, pull.head)
       const child = 'sessionId' in opened ? opened.sessionId : undefined
       if (child && pull.source === 'extension' && payload.fix && fixKinds(pull)[0]) {
         await withSession(child, async ({ git: childGit, services: childServices, agent }) => {
@@ -292,32 +381,47 @@ export function apply(ctx, config) {
       const context = await freshPull(sessionId, git, services, payload.url, snapshot)
       if (context.refused) return context
       if (context.pull.source === 'extension' && !context.pull.policy?.allowed.includes('fetch-branch')) return { refused: 'not-authorized' }
+      if (payload.head !== context.pull.head || payload.branch !== context.pull.branch) return { refused: 'changed' }
       if (!context.sameRepo || !safeBranch(context.pull.branch)) return { refused: 'branch-name' }
       return send(sessionId, fetchInstruction({ root: context.root, branch: context.pull.branch, url: payload.url, chinese: payload.chinese }),
         () => mayUsePull(snapshot, sessionId, git, services, context.pull, 'fetch-branch'))
     })),
     /** 移除…: a worktree Fig created, clean, not this or another open Session's; never --force. */
-    removeWorktree: (sessionId, payload) => exclusive('worktree:' + sessionId, 'removeWorktree', () => withSession(sessionId, async ({ git }) => {
-      const listed = /** @type {any} */ (await handlers.worktrees(sessionId))
-      const entry = listed.worktrees?.find(each => each.path === payload.path)
-      if (!entry) return { refused: 'changed' }
-      if (!entry.removable.ok) return { refused: 'worktree-' + entry.removable.reason }
-      await git(['worktree', 'remove', '--', entry.path])
-      let branchDeleted = false
-      if (payload.deleteBranch && entry.merged && safeBranch(entry.branch)) branchDeleted = (await git(['branch', '-d', entry.branch], [0, 1])).exitCode === 0
-      const file = registryPath(dshHome())
-      await updateRegistry(file, worktrees => worktrees.filter(each => each.path !== entry.path))
-      return { removed: true, branchDeleted }
+    removeWorktree: (sessionId, payload) => exclusive('worktree:' + sessionId, 'remove:' + payload.path, () => withSession(sessionId, async ({ git }) => {
+      if (moving || removal) return { refused: 'running' }
+      const barrier = Promise.withResolvers()
+      removal = barrier.promise
+      try {
+        const file = registryPath(dshHome())
+        const listed = await inspectTrees(ctx, sessionId, git, file, homePath)
+        const entry = listed.worktrees.find(each => each.path === payload.path)
+        if (!entry) return { refused: 'changed' }
+        if (!entry.removable.ok) return { refused: 'worktree-' + entry.removable.reason }
+        if (!entry.token || entry.token !== payload.token || (payload.deleteBranch && !entry.merged)) return { refused: 'changed' }
+        await git(['worktree', 'remove', '--', entry.path])
+        let branchDeleted = false
+        if (payload.deleteBranch && entry.merged && safeBranch(entry.branch) &&
+          (await git(['rev-parse', '--verify', '--quiet', 'refs/heads/' + entry.branch], [0, 1])).stdout.trim() === entry.head)
+          branchDeleted = (await git(['branch', '-d', entry.branch], [0, 1])).exitCode === 0
+        await updateRegistry(file, worktrees => worktrees.filter(each => each.path !== entry.path))
+        return { removed: true, branchDeleted }
+      } finally { removal = undefined; barrier.resolve(undefined) }
     })),
     /** A pull request's diff for reviewing it in Fig: one this Session lists (its own, the user's other ones, or a review request). */
-    pullDiff: (sessionId, url) => withSession(sessionId, async ({ git, services }) => {
-      if (!await listed(sessionId, url)) return { refused: 'unknown-pull' }
+    pullDiff: (sessionId, url, projectId) => withSession(sessionId, async ({ git, services }) => {
       const snapshot = extension.snapshot()
+      if (!await listed(sessionId, url, projectId) || snapshot.signal.aborted) return { refused: 'unknown-pull' }
+      if (parseMergeUrl(url)) {
+        const github = binding(sessionId, services, snapshot)
+        const context = await repoContext(git, { origin: true })
+        await github.findRepo(context?.remote)
+        return github.project ? github.project.diff(url, projectId) : unavailable()
+      }
       const result = await binding(sessionId, services, snapshot).diff(await repoRoot(git) ?? process.cwd(), url, AbortSignal.any([snapshot.signal, AbortSignal.timeout(30_000)]))
       return snapshot.signal.aborted ? unavailable() : result
     }),
     /** 提交评审: the user's own review, pinned to the head the diff was read at. The Host's one write to GitHub. */
-    submitReview: (sessionId, payload) => {
+    submitReview: (sessionId, payload, { chinese = true } = {}) => {
       const key = createHash('sha256').update(JSON.stringify([sessionId, payload])).digest('hex')
       return once(`review:${key}`, () => withSession(sessionId, async ({ git, services }) => {
       if (!await listed(sessionId, payload.url)) return { refused: 'unknown-pull' }
@@ -329,7 +433,8 @@ export function apply(ctx, config) {
       if (context.pull.source === 'extension' && !context.pull.policy?.allowed.includes('submit-review')) return { refused: 'not-authorized' }
       if (context.pull.source === 'extension' && reviewResults.has(key)) return reviewResults.get(key)
       if (context.pull.source === 'extension' && config?.nativeCoworkConfirmation) {
-        if (!await confirmCowork('review', context.pull.url, snapshot)) return { refused: 'not-authorized' }
+        // The dialog names the decision the extension receives (and how many line comments go with it), not only the pull request.
+        if (!await confirmCowork('review', reviewTarget(payload, chinese), snapshot)) return { refused: 'not-authorized' }
         if (!await mayUsePull(snapshot, sessionId, git, services, context.pull, 'submit-review')) return { refused: 'changed' }
       }
       const result = await binding(sessionId, services, snapshot).submit(context.root,
@@ -366,46 +471,53 @@ export function apply(ctx, config) {
         if (context?.refused || !context?.pull || context.pull.source === 'extension' && !context.pull.policy?.allowed.includes('autofix') ||
           snapshot.signal.aborted) return { refused: 'not-authorized' }
       }
-      autofix.start(sessionId, payload.url, payload.chinese)
+      const window = windows.get(payload.window)
+      if (!window || window.signal.aborted || ctx.get('workspaceRegistry')?.archivedSessionIds.includes(sessionId)) return { refused: 'changed' }
+      autofix.start(sessionId, payload.url, payload.chinese, window.signal)
       return { autofix: { on: true } }
     },
-    /** 在访达中显示: the Session's own checkout root (never a path from the page) opened in Finder. */
-    reveal: sessionId => withSession(sessionId, async ({ git, services }) => {
-      if (process.platform !== 'darwin' || extension.snapshot().mode === 'extension-only') return { refused: 'unsupported' }
-      const root = await repoRoot(git)
-      if (root === null) return { refused: 'not-repository' }
-      const child = services.subprocess.spawn({ argv: ['/usr/bin/open', '--', root], cwd: root, signal: AbortSignal.timeout(10_000), graceMs: 500,
-        env: {}, stdio: { stdin: 'ignore', stdout: { maxBytes: 4096 }, stderr: { maxBytes: 4096 } } })
-      try { return { opened: (await child.done).exitCode === 0 } } finally { child.terminate(); await child.waitForExit() }
+    preflight: (sessionId, selection) => withSession(sessionId, ({ git }) => localPreflight(git, selection.ref, selection.root)),
+    commitFiles: sessionId => withSession(sessionId, async ({ git }) => {
+      const list = await changedFiles(git)
+      if (!list.root) return list
+      return { ...list, files: (await markTouched(sessionId, list.root, list.files, 'from')).files }
     }),
-    commitFiles: sessionId => withSession(sessionId, async ({ git }) => changedFiles(git)),
-    commit: (sessionId, payload) => once('commit:' + sessionId, () => withSession(sessionId, async ({ git }) => {
-      const current = /** @type {any} */ (await changedFiles(git))
-      if (!current.repository) return { refused: 'not-repository' }
-      // The files changed since the dialog read them: the user confirms again against the new list.
-      if (current.token !== payload.token) return { refused: 'changed', ...current }
-      /** @type {Map<string, any>} */
-      const byPath = new Map(current.files.map((/** @type {any} */ entry) => [entry.path, entry]))
-      const picked = payload.files.map(path => byPath.get(path))
-      if (picked.length === 0 || picked.some(entry => !entry || !insideCheckout(current.root, entry.path))) return { refused: 'changed', ...current }
-      const text = commitInstruction(/** @type {any[]} */ (picked), { root: current.root, branch: current.branch, chinese: payload.chinese,
+    commitPreview: (sessionId, request) => withSession(sessionId, async ({ git }) => {
+      const preview = await commitPreview(git, request)
+      if (!preview.plan) return preview
+      return { token: remember(previews, { sessionId, request, proof: preview.proof }), text: preview.text,
+        partial: preview.partial, count: preview.picked.length }
+    }),
+    commit: (sessionId, payload) => exclusive('act:' + sessionId, 'commit:' + payload.token, () => withSession(sessionId, async ({ git }) => {
+      const intent = previews.get(payload.token)
+      if (!intent || intent.sessionId !== sessionId || intent.expires < Date.now()) return { refused: 'changed' }
+      previews.delete(payload.token)
+      const preview = await commitPreview(git, intent.request)
+      if (!preview.plan || intent.proof !== preview.proof || (preview.partial && !payload.whole)) return { refused: 'changed' }
+      const { picked, plan } = preview
+      const text = commitInstruction(picked, { ...plan, chinese: payload.chinese,
         coAuthor: extension.snapshot().mode === 'local' ? undefined : workbenchCoAuthor })
       const sent = await send(sessionId, text)
+      if (sent.sent) {
+        if (receipts.size >= 256) receipts.delete(receipts.keys().next().value)
+        receipts.set(sessionId, { root: plan.root, branch: plan.branch, head: plan.head, signature: plan.signature, at: Date.now() })
+      }
       return sent.sent ? { sent: picked.length } : sent
     })),
     /** 推送: the Session's branch, at the head the card showed. */
     push: (sessionId, payload) => exclusive('act:' + sessionId, 'push', () => withSession(sessionId, async ({ git, services }) => {
       const state = await branchState(git)
       if (state.refused) return state
-      if (state.head !== payload.head) return { refused: 'changed' }
       if (state.upstream && state.ahead === 0) return { refused: 'nothing' }
       const snapshot = extension.snapshot()
       const github = binding(sessionId, services, snapshot)
       const repo = await github.findRepo(state.remote)
-      return send(sessionId, pushInstruction({ root: state.root, branch: state.branch, upstream: state.upstream, chinese: payload.chinese }), async () => {
+      if (github.project || !await github.source(repo)) return { refused: 'not-authorized' }
+      if (!confirmedBranch(state, payload)) return { refused: 'changed' }
+      return send(sessionId, pushInstruction({ ...state, chinese: payload.chinese }), async () => {
         const source = await github.source(repo)
         const current = await branchState(git)
-        return !snapshot.signal.aborted && !current.refused && current.head === state.head && current.branch === state.branch && current.root === state.root &&
+        return !snapshot.signal.aborted && confirmedBranch(current, payload) &&
           await github.findRepo(current.remote) === repo && (source === 'local' || source === 'extension' && (await github.sessionPolicy(repo, state.branch, state.head))?.allowPush === true)
       })
     })),
@@ -416,55 +528,55 @@ export function apply(ctx, config) {
       if (state.head !== payload.head) return { refused: 'changed' }
       const snapshot = extension.snapshot(), github = binding(sessionId, services, snapshot)
       const repo = await github.findRepo(state.remote), source = await github.source(repo)
-      if (!source || snapshot.signal.aborted) return { refused: 'not-authorized' }
+      if (!repo || !source || snapshot.signal.aborted) return { refused: 'not-authorized' }
+      if (!confirmedBranch(state, payload)) return { refused: 'changed' }
       if (!safeBranch(payload.base) || payload.base === state.branch) return { refused: 'base' }
       const known = await git(['rev-parse', '--verify', '--quiet', 'refs/remotes/origin/' + payload.base], [0, 1, 128])
-      if (known.exitCode !== 0) return { refused: 'base' }
-      const pushed = Boolean(state.upstream) && state.ahead === 0
+      if (payload.repo !== undefined && (source !== 'extension' || payload.repo !== repo || payload.branch !== state.branch)) return { refused: 'changed' }
+      if (known.exitCode !== 0 && !(source === 'extension' && payload.targetBranch === payload.base)) return { refused: 'base' }
+      const pushed = state.upstream === 'origin/' + state.branch && state.ahead === 0 && state.behind === 0
       if (source === 'extension') {
         const allowed = async () => {
           const current = await branchState(git)
-          if (current.refused || current.root !== state.root || current.branch !== state.branch || current.head !== state.head || await github.findRepo(current.remote) !== repo)
+          if (!confirmedBranch(current, payload) || current.root !== state.root || current.branch !== state.branch || current.head !== state.head ||
+              current.upstream !== state.upstream || current.ahead !== state.ahead || await github.findRepo(current.remote) !== repo)
             return false
-          return !snapshot.signal.aborted && (await github.sessionPolicy(repo, state.branch, state.head))?.allowCreatePull === true
+          const policy = await github.sessionPolicy(repo, state.branch, state.head)
+          return !snapshot.signal.aborted && policy?.source === 'extension' && policy.allowCreatePull === true && !policy.deliver &&
+            payload.repo === repo && payload.branch === state.branch && (pushed || policy.allowPush) && policy.targetBranch === payload.targetBranch &&
+            (!policy.targetBranch || policy.targetBranch === payload.base)
         }
         if (!await allowed()) return { refused: 'not-authorized' }
         const instruction = await extensionPrompt(snapshot, agent, 'create-pull', { repo, branch: state.branch, base: payload.base, head: state.head, draft: payload.draft, pushed }, payload.chinese)
         return instruction ? send(sessionId, instruction, allowed) : { refused: 'not-authorized' }
       }
-      return send(sessionId, pullRequestInstruction({ root: state.root, branch: state.branch, base: payload.base, draft: payload.draft,
-        pushed, upstream: state.upstream, chinese: payload.chinese }), () => !snapshot.signal.aborted)
+      return send(sessionId, pullRequestInstruction({ ...state, repo, base: payload.base, draft: payload.draft, pushed, chinese: payload.chinese }),
+        async () => confirmedBranch(await branchState(git), payload) && !snapshot.signal.aborted && await github.source(repo) === 'local')
     })),
     runAction: (sessionId, token) => exclusive(`act:${sessionId}`, `runAction:${token}`, () => withSession(sessionId, async ({ git, services }) => {
       const intent = confirmations.get(token), snapshot = extension.snapshot(), github = binding(sessionId, services, snapshot)
       if (!intent || intent.sessionId !== sessionId || intent.expires < Date.now() || intent.epoch !== snapshot.epoch) return { refused: 'changed' }
       const state = await branchState(git)
       if (state.refused || state.root !== intent.root) return { refused: 'changed' }
-      let descriptor
-      if (intent.url) {
-        const context = await freshPull(sessionId, git, services, intent.url, snapshot)
-        if (context.refused || context.pull.source !== 'extension' || context.pull.repo !== intent.repo || context.pull.head !== intent.head) return { refused: 'changed' }
-        descriptor = context.pull.policy?.actions.find(action => action.id === intent.action.id)
-      } else {
-        if (state.branch !== intent.branch || state.head !== intent.head || await github.findRepo(state.remote) !== intent.repo) return { refused: 'changed' }
-        descriptor = (await github.sessionPolicy(intent.repo, intent.branch, intent.head))?.deliver
+      // The action as the extension describes it now, for the pull request or the Session's branch the token names.
+      const describe = async current => {
+        if (intent.url) {
+          const context = await freshPull(sessionId, git, services, intent.url, snapshot)
+          if (context.refused || context.pull.source !== 'extension' || context.pull.repo !== intent.repo || context.pull.head !== intent.head) return undefined
+          return context.pull.policy?.actions.find(action => action.id === intent.action.id)
+        }
+        if (current.branch !== intent.branch || current.head !== intent.head || await github.findRepo(current.remote) !== intent.repo) return undefined
+        return (await github.sessionPolicy(intent.repo, intent.branch, intent.head))?.deliver
       }
-      if (!descriptor || descriptor.id !== intent.action.id || descriptor.version !== intent.action.version || descriptor.label !== intent.action.label) return { refused: 'changed' }
+      const same = (a, b) => Boolean(a) && a.id === b.id && a.version === b.version && a.label === b.label
+      const descriptor = await describe(state)
+      if (!same(descriptor, intent.action)) return { refused: 'changed' }
       if (intent.result) return intent.result
       if (config?.nativeCoworkConfirmation) {
         if (!await confirmCowork(intent.url ? 'approve' : 'deliver', intent.url ?? intent.repo, snapshot)) return { refused: 'not-authorized' }
         const current = await branchState(git)
         if (current.refused || current.root !== intent.root || snapshot.signal.aborted) return { refused: 'changed' }
-        let fresh
-        if (intent.url) {
-          const context = await freshPull(sessionId, git, services, intent.url, snapshot)
-          if (context.refused || context.pull.source !== 'extension' || context.pull.repo !== intent.repo || context.pull.head !== intent.head) return { refused: 'changed' }
-          fresh = context.pull.policy?.actions.find(action => action.id === descriptor.id)
-        } else {
-          if (current.branch !== intent.branch || current.head !== intent.head || await github.findRepo(current.remote) !== intent.repo) return { refused: 'changed' }
-          fresh = (await github.sessionPolicy(intent.repo, intent.branch, intent.head))?.deliver
-        }
-        if (!fresh || fresh.id !== descriptor.id || fresh.version !== descriptor.version || fresh.label !== descriptor.label) return { refused: 'changed' }
+        if (!same(await describe(current), descriptor)) return { refused: 'changed' }
       }
       const result = await extensionCall(snapshot, snapshot.extension, 'runAction', [{ sessionId, repo: intent.repo, branch: intent.branch, head: intent.head,
         url: intent.url, action: descriptor.id, version: descriptor.version, idempotencyKey: token }], { maxBytes: 4096, ms: 30_000 })
@@ -494,9 +606,17 @@ export function apply(ctx, config) {
   }
 
   /** Whether `url` is any pull request this Session's card lists: its own, the user's other ones, or a review request. */
-  async function listed(sessionId, url) {
+  /** `touched`: the Session wrote the file (either path of a rename), per its tool results. A filter, never a grant. */
+  async function markTouched(sessionId, root, files, previous) {
+    const history = await handlers.outputs(sessionId).catch(() => undefined)
+    const writes = new Set(history?.writes)
+    return { partial: !history || history.truncated, files: files.map(file => ({ ...file,
+      touched: [file.path, file[previous]].some(path => path && writes.has(resolve(root, path))) })) }
+  }
+
+  async function listed(sessionId, url, projectId = undefined) {
     const value = await handlers.pulls(sessionId, false, [])
-    return [...(value?.session ?? []), ...(value?.pulls ?? []), ...(value?.requests ?? [])].some(pull => pull.url === url)
+    return [...(value?.session ?? []), ...(value?.pulls ?? []), ...(value?.requests ?? [])].some(pull => pull.url === url && pull.projectId === projectId)
   }
 
   /**
@@ -506,24 +626,52 @@ export function apply(ctx, config) {
    * @param {{ branch: string, from?: string, existing?: boolean, track?: string }} spec
    * @param {string | ((path: string) => string | undefined) | undefined} message
    */
-  async function makeWorktree(sessionId, git, root, spec, message) {
+  async function makeWorktree(sessionId, git, root, spec, message, expectedHead = '') {
     let pool
     try { pool = await preparePool(root) } catch (error) { if (/** @type {any} */ (error)?.refused) return { refused: 'pool' }; throw error }
     const path = join(pool, worktreeName(spec.branch))
     if (await lstat(path).then(() => true, () => false)) return { refused: 'path-exists', path: homePath(path) }
     await addWorktree(git, { path, ...spec })
     const real = await realpath(path)
+    const identity = await treeIdentity(real)
     const file = registryPath(dshHome())
     // Recorded before the Session opens, so a worktree whose Session could not be opened can still be removed from the card.
     const record = (/** @type {string} */ opened) => updateRegistry(file, worktrees => [...worktrees.filter(each => each.path !== real),
-      { path: real, branch: spec.branch, root, sessionId: opened, createdAt: Date.now() }])
+      { path: real, identity, branch: spec.branch, root, sessionId: opened, createdAt: Date.now() }])
     await record('')
+    if (expectedHead && ((await git(['-C', real, 'rev-parse', '--verify', 'HEAD'])).stdout.trim() !== expectedHead ||
+      (await git(['-C', real, 'symbolic-ref', 'HEAD'])).stdout.trim() !== 'refs/heads/' + spec.branch)) return { refused: 'changed' }
     const opened = await openSessionIn(ctx, sessionId, real, typeof message === 'function' ? message(real) : message)
     if (opened.sessionId) await record(opened.sessionId)
     return { ...opened, path: homePath(real) }
   }
 
-  registerPageRoute(ctx, prefix, 'fig-development-workbench: route', (connection, req, res) => route(connection, req, res, handlers))
+  registerPageRoute(ctx, prefix, 'fig-development-workbench: route', (connection, req, res) => {
+    if (req.method !== 'POST' || req.url !== prefix + '/window') return route(connection, req, res, handlers)
+    // One authenticated response per enabling window. A page reload/close tears down its socket even
+    // when Electron keeps the Host running. The random handle is never accepted after disconnect.
+    if (windows.size >= 16) { res.writeHead(429); res.end(); return }
+    const key = randomUUID(), controller = new AbortController()
+    windows.set(key, controller)
+    res.on('close', () => { windows.delete(key); controller.abort() })
+    controller.signal.addEventListener('abort', () => res.end(), { once: true })
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-fig-watch': key })
+    res.write(': connected\n\n')
+  })
+}
+
+/** The review decisions a native confirmation names, decision first so it survives the dialog's length limit. */
+const REVIEW_DECISIONS = { APPROVE: ['批准', 'Approve'], COMMENT: ['评论', 'Comment'], REQUEST_CHANGES: ['要求修改', 'Request changes'] }
+
+/**
+ * The native confirmation's detail for one review: 「决定 · PR 地址」, plus 「· N 条行评论」 when it carries line comments.
+ * @param {{ event: string, url: string, comments?: unknown[] }} review @param {boolean} chinese
+ */
+export function reviewTarget({ event, url, comments }, chinese) {
+  const decision = Object.hasOwn(REVIEW_DECISIONS, event) ? REVIEW_DECISIONS[/** @type {keyof typeof REVIEW_DECISIONS} */ (event)][chinese ? 0 : 1] : undefined
+  if (!decision) throw new Error('Unknown review decision.')
+  const lines = comments?.length ?? 0
+  return [decision, url, ...lines ? [chinese ? `${lines} 条行评论` : `${lines} line comment${lines === 1 ? '' : 's'}`] : []].join(' · ')
 }
 
 /**
@@ -532,7 +680,7 @@ export function apply(ctx, config) {
  * @returns {Promise<any>}
  */
 export async function pullContext(git, services, url, github) {
-  const context = await repoContext(git, { branch: true, origin: true })
+  const context = await repoContext(git, { branch: true, origin: true, head: true })
   if (!context) return { refused: 'not-repository' }
   const { root, branch, remote } = context
   const repo = github ? await github.findRepo(remote) : remote?.web ? remote.path : undefined
@@ -540,8 +688,15 @@ export async function pullContext(git, services, url, github) {
   const read = github ? await github.byUrl(root, branch, repo ?? '\0', [url], signal) : await readPullsByUrl(services, root, branch, repo ?? '\0', [url], signal)
   if (read.problem) return { refused: read.problem }
   const pull = read.fresh[0]
-  if (!pull) return { refused: 'failed' }
-  return { root, branch, pull, sameRepo: Boolean(repo) && targetRepo(url) === repo?.toLowerCase() && pull.headRepository === repo?.toLowerCase() }
+  if (!pull || pull.url.toLowerCase() !== url.toLowerCase()) return { refused: 'failed' }
+  const pushHash = await pushDestination(git, context.origin)
+  const aligned = Boolean(pushHash && repo && pull.headRepository === repo.toLowerCase() && safeBranch(branch) && branch === pull.branch && context.head && context.head === pull.head)
+  return { root, branch, aligned, pull: { ...pull, pushHash }, sameRepo: Boolean(repo) && targetRepo(url) === repo?.toLowerCase() && pull.headRepository === repo?.toLowerCase() }
+}
+
+function confirmedBranch(state, payload) {
+  return !state.refused && state.head === payload.head && state.branch === payload.branch && state.target === payload.target &&
+    Boolean(state.pushHash) && (!state.upstream || state.upstream === 'origin/' + state.branch)
 }
 
 /**
@@ -559,22 +714,26 @@ export async function branchState(git) {
   if (origin === null) return { refused: 'no-remote' }
   // Counts git cannot read (the upstream ref is gone) stay unknown, so push is offered rather than refused as nothing.
   const counts = upstream ? await aheadBehind(git, upstream) : null
-  return { root, branch, head, upstream, remote, ahead: counts?.ahead ?? null, behind: counts?.behind ?? null }
+  return { root, branch, head, upstream, remote, ahead: counts?.ahead ?? null, behind: counts?.behind ?? null,
+    target: actionTarget(context, counts?.ahead, counts?.behind), pushHash: await pushDestination(git, origin) }
 }
 
-/** The checkout's changed files and their fingerprint, read under the Session's sandbox. @param {any} git */
-export async function changedFiles(git) {
-  const context = await repoContext(git, { filters: true, branch: true })
-  if (!context) return { repository: false, files: [] }
-  const { root, filters, branch } = context
-  const porcelain = (await git(['-c', 'core.quotePath=false', 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=dirty'], [0], filters)).stdout
-  const files = parseStatus(porcelain)
-  return { repository: true, root, branch, files, token: await fingerprint(root, porcelain, files) }
-}
-
-/** @param {any} ctx @param {string} sessionId */
-const readStatus = (ctx, sessionId) => inSession(ctx, sessionId, async ({ git, directory }) => {
-  const { repository } = await readRepository(git, directory)
+/** @param {any} ctx @param {string} sessionId @param {string | undefined} target @param {() => Promise<any>} history @param {any} selection */
+const readStatus = (ctx, sessionId, target, history, selection) => inSession(ctx, sessionId, async ({ git, directory }) => {
+  if (target) {
+    const checkout = await checkoutAt(directory, target, git)
+    const repository = checkout ? (await readRepository(checkout.git, checkout.root, selection)).repository : null
+    return { directory, target, repository, missing: !repository, readAt: Date.now() }
+  }
+  let { repository } = await readRepository(git, directory, selection)
+  if (!repository) {
+    const { candidates, partial } = await discoverCheckouts(directory, git)
+    const writes = candidates.length > 1 ? (await history().catch(() => null))?.writes ?? [] : []
+    const { selected, main, related } = checkoutContext(directory, candidates, writes, target)
+    const checkout = selected && await checkoutAt(directory, selected.path, git)
+    if (checkout) repository = (await readRepository(checkout.git, checkout.root, selection)).repository
+    return { directory, candidates, partial: partial || Boolean(selected && !checkout), main, related: related.map(c => c.path), target: checkout && selected.path, repository, readAt: Date.now() }
+  }
   const worktreeCount = repository ? parseWorktrees((await git(['worktree', 'list', '--porcelain', '-z'], [0, 128])).stdout).length : 0
   return { directory, repository: repository ? { ...repository, display: homePath(repository.root), worktreeCount } : null, readAt: Date.now() }
 })
