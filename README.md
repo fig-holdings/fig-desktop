@@ -12,8 +12,9 @@ Fig Desktop is an independent project. It is not affiliated with or endorsed by 
 
 DSH provides the agent: sessions, models, tools, permissions and its web workbench. Fig keeps that workbench as the main window and builds around it:
 
-- **A desktop app.** A native macOS window with Dock, menu and notification integration. Closing the window keeps DSH running; quitting Fig stops the DSH it started and nothing else.
+- **A desktop app.** A native macOS window with Dock, menu and notification integration. Closing the window keeps DSH running; quitting Fig stops the DSH it started and nothing else, and **Quit, Keeping DSH in the Background** in the app menu leaves it running so the next start reconnects.
 - **One verified DSH, exactly.** Each Fig release runs one DSH version that its tests have verified, with DSH's whole dependency tree locked (`code/dsh-runtime/package-lock.json`). Fig installs it with `npm ci` on first launch, so every Mac runs the same packages that were tested.
+- **Sessions on your other Macs.** Settings › Devices connects your other Macs over SSH. Their sessions appear in the sidebar, merged into the matching local workspace, and open in place.
 - **More models.** ChatGPT and Grok subscriptions next to DSH's own DeepSeek support, plus model discovery for OpenAI and xAI API keys.
 - **Plugins that ship with Fig.** Each is a standard DSH plugin and can be turned off on DSH's Plugins page:
 
@@ -21,23 +22,23 @@ DSH provides the agent: sessions, models, tools, permissions and its web workben
 | --- | --- |
 | ChatGPT Subscription | ChatGPT subscription models through a ChatGPT sign-in, with an account page and usage limits |
 | Grok Subscription | Grok subscription models through the local Grok CLI sign-in, with an account page and usage |
-| Web search | Search through the current model, or through your own Brave Search key |
+| Web search | Search through the current model, or through DeepSeek Search |
 | Task Activity | Sessions that need you, failures and new results across workspaces, with a usage heat map and task alerts |
 | Side Chat | A read-only conversation beside the main session that reads it and, once you confirm, steers it |
-| Development workbench | The current repository, branch, changes and pull requests beside the conversation |
+| Development workbench | In the session panel's Environment section: repository, branch and changes, local commits with their checks, a check before merging, worktrees, and pull requests through your local `gh` |
 | Session Handoff | Starts another session from a handoff summary and lets it run on its own |
 | Delegate Review | Hands a read-only review or question to a local Codex or Claude Code CLI |
 | Page Preview | Opens a local page as a user sees it and reports load errors, overflow and broken images, with screenshots |
-| Composer Helpers | Recalls earlier messages with ↑/↓ and suggests a next step after each turn |
+| Composer Helpers | Suggests a next message after each turn; Tab fills it in |
 | Rule Sources | Lists the `AGENTS.md` files a session uses and whether they changed |
 | Parent Folder Rules | Adds the `AGENTS.md` files between the startup folder and a project's Git root |
 | Extra Skill Folder | One extra skill folder for every session and model |
-| Project navigation | Project icons and colors, session status dots and recent sessions in the collapsed sidebar |
+| Project navigation | Project icons and colors, session status dots and recent sessions in the collapsed sidebar, and the sessions of your other Macs |
 
 ## Requirements
 
 - macOS on Apple Silicon. Intel Macs are untested; Windows and Linux are not supported.
-- Node.js 22.19 or later in the 22.x line, or Node.js 24 or later, with `npm` on your `PATH`. If you do not have it, install the current LTS release with the macOS installer from [nodejs.org](https://nodejs.org/), then open a new Terminal window and check that `node --version` prints `v22.19` or later.
+- Node.js 24.22.3 or later in the 24.x line, or 26.13.1 or later, with `npm` on your `PATH`. If you do not have it, install the current LTS release with the macOS installer from [nodejs.org](https://nodejs.org/), then open a new Terminal window and check `node --version`. Building also works with Node.js 22.19 or later; DSH itself needs one of the versions above, and when your Mac has none Fig downloads Node.js 24.22.3 on first launch, checks its SHA-256 and uses it for DSH only.
 - Internet access on first build and first launch, to install npm dependencies, Electron and DSH, and about 3 GB of free disk space.
 
 ## Run from source
@@ -97,7 +98,7 @@ Then copy the app to Applications:
 cp -R "../outputs/Fig Desktop.app" /Applications/
 ```
 
-An app you build yourself is not marked as downloaded from the internet, so macOS opens it without a security warning. It still runs DSH with the Node.js installed on your Mac (from `/usr/local/bin`, `/opt/homebrew/bin` or `~/.local/node/bin`), so keep Node installed. The signature is valid on this Mac only; do not copy the app to other Macs.
+An app you build yourself is not marked as downloaded from the internet, so macOS opens it without a security warning. It runs DSH with the Node.js installed on your Mac (from `/usr/local/bin`, `/opt/homebrew/bin` or `~/.local/node/bin`) when that version is one DSH supports, and otherwise with the Node.js 24.22.3 Fig downloads. The signature is valid on this Mac only; do not copy the app to other Macs.
 
 To update later, pull the source and build again, then replace the copy in Applications:
 
@@ -129,6 +130,7 @@ Prompts go from your Mac to the model provider you choose. Fig itself runs no se
 | `~/Library/Application Support/Fig Desktop/` | Window state and directory preferences |
 | `~/Library/Caches/fig-desktop/dsh/` | The installed DSH release Fig runs (the current and the previous one) |
 | `~/Library/Caches/fig-desktop/npm/` | The npm cache Fig installs DSH from |
+| `~/Library/Caches/fig-desktop/node/` | The Node.js Fig downloads when your Mac has none that DSH supports |
 | Your startup folder | Your workspaces; Fig does not move or rewrite them |
 
 ## Known limitations
@@ -144,6 +146,7 @@ Prompts go from your Mac to the model provider you choose. Fig itself runs no se
 | --- | --- |
 | `code/app/` | The Electron main process, preload and Fig's own startup and error pages |
 | `code/harness/` | The DSH plugins Fig ships (one folder each) and the code they share (`shared/`) |
+| `code/plugin-kit/` | `fig-plugin-kit`, shared helpers for writing and packing Fig plugins |
 | `code/scripts/` | Development, verification and packaging scripts |
 | `code/tests/` | Unit tests and isolated desktop smoke tests |
 | `code/third-party-licenses/` | License configuration and texts for the built app |

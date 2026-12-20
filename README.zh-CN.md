@@ -14,8 +14,9 @@ Fig Desktop 是独立项目，与 DeepSeek、OpenAI、xAI 均无隶属关系，�
 
 DSH 负责智能体本身：会话、模型、工具、权限以及它的网页工作台。Fig 把这个工作台作为主窗口，并在它周围补齐以下能力：
 
-- **桌面应用。** 原生 macOS 窗口，接入 Dock、菜单和系统通知。关闭窗口时 DSH 继续运行；退出 Fig 时只停止它自己启动的 DSH，不影响其他进程。
+- **桌面应用。** 原生 macOS 窗口，接入 Dock、菜单和系统通知。关闭窗口时 DSH 继续运行；退出 Fig 时只停止它自己启动的 DSH，不影响其他进程；应用菜单里的「退出（保持 DSH 后台）」会让 DSH 继续运行，下次打开 Fig 直接接上。
 - **只运行一个验证过的 DSH，并锁定全部依赖。** 每个 Fig 版本只运行一个经测试验证的 DSH 版本，DSH 的完整依赖树也一并锁定（`code/dsh-runtime/package-lock.json`）。Fig 在首次启动时用 `npm ci` 安装，因此每台 Mac 运行的都是测试时用的同一组软件包。
+- **其他 Mac 上的会话。** 在「设置 › 设备」里经 SSH 连接你自己的其他 Mac，它们的会话显示在侧栏，并入本机对应的工作区，点开即在本机原位打开。
 - **更多模型。** 在 DSH 自带的 DeepSeek 之外，支持 ChatGPT 和 Grok 订阅，并能识别 OpenAI、xAI API Key 可用的模型。
 - **随 Fig 提供的插件。** 每个都是标准 DSH 插件，可以在 DSH 的「插件」页单独关闭：
 
@@ -23,23 +24,23 @@ DSH 负责智能体本身：会话、模型、工具、权限以及它的网页�
 | --- | --- |
 | ChatGPT 订阅 | 用 ChatGPT 账号登录后使用订阅模型，附账号页和用量额度 |
 | Grok 订阅 | 借助本机 Grok CLI 的登录使用订阅模型，附账号页和用量 |
-| 联网搜索 | 通过当前模型自带的搜索，或你自己的 Brave Search Key 联网搜索 |
+| 联网搜索 | 通过当前模型自带的搜索，或 DeepSeek 搜索联网 |
 | 任务动态 | 汇总各工作区里需要你处理的会话、失败和新结果，附用量热力图和任务提醒 |
 | 侧边聊天 | 主会话旁的只读对话，可读取主会话进度，经你确认后向主会话发消息 |
-| 研发工作台 | 在对话旁显示当前仓库、分支、改动和合并请求 |
+| 研发工作台 | 在会话面板的「环境」分区：仓库、分支与改动，带检查的本地提交，合入前预检，工作树，以及经本机 `gh` 的合并请求 |
 | 会话交接 | 根据交接摘要另开一个会话，让它独立运行 |
 | 委派审核 | 把只读审核或提问交给本机的 Codex 或 Claude Code CLI |
 | 页面预览 | 以用户视角打开本地页面，报告加载错误、内容溢出和失效图片，并附截图 |
-| 输入框增强 | 用 ↑／↓ 找回之前发过的消息，每轮结束后提示下一步 |
+| 输入框增强 | 每轮结束后提示下一条消息，按 Tab 填入 |
 | 规则来源 | 列出当前会话用到的 `AGENTS.md` 文件，以及它们之后是否改动过 |
 | 上级目录规则 | 补上启动目录与项目 Git 根目录之间的 `AGENTS.md` |
 | 额外技能目录 | 为所有会话和模型额外指定一个技能目录 |
-| 项目导航 | 项目图标与颜色、会话状态点，以及侧栏收起时的最近会话 |
+| 项目导航 | 项目图标与颜色、会话状态点、侧栏收起时的最近会话，以及其他 Mac 上的会话 |
 
 ## 环境要求
 
 - Apple Silicon 芯片的 macOS。Intel Mac 未经测试，不支持 Windows 和 Linux。
-- Node.js 22.x 中 22.19 及以上，或 Node.js 24 及以上，并且 `npm` 在 `PATH` 中。如果还没装，从 [nodejs.org](https://nodejs.org/) 下载当前 LTS 版的 macOS 安装包安装，然后新开一个终端窗口，确认 `node --version` 显示 `v22.19` 或更高版本。
+- Node.js 24.x 中 24.22.3 及以上，或 26.13.1 及以上，并且 `npm` 在 `PATH` 中。如果还没装，从 [nodejs.org](https://nodejs.org/) 下载当前 LTS 版的 macOS 安装包安装，然后新开一个终端窗口，用 `node --version` 确认版本。构建用 Node.js 22.19 及以上也可以；DSH 本身需要上面的版本，本机没有时，Fig 首次启动会下载 Node.js 24.22.3，校验 SHA-256 后只给 DSH 使用。
 - 首次构建和首次启动需要联网，用来安装 npm 依赖、Electron 和 DSH；另需约 3 GB 可用磁盘空间。
 
 ## 从源码运行
@@ -99,7 +100,7 @@ npm run package:mac -- --dsh=keep
 cp -R "../outputs/Fig Desktop.app" /Applications/
 ```
 
-自己构建的应用不带「从互联网下载」的标记，macOS 打开时不会弹出安全警告。它仍然用你本机安装的 Node.js 运行 DSH（从 `/usr/local/bin`、`/opt/homebrew/bin` 或 `~/.local/node/bin` 查找），所以请保留 Node。签名只在本机有效，不要把应用复制到其他 Mac 使用。
+自己构建的应用不带「从互联网下载」的标记，macOS 打开时不会弹出安全警告。本机安装的 Node.js（从 `/usr/local/bin`、`/opt/homebrew/bin` 或 `~/.local/node/bin` 查找）版本合适时用它运行 DSH，否则用 Fig 下载的 Node.js 24.22.3。签名只在本机有效，不要把应用复制到其他 Mac 使用。
 
 以后更新时，拉取源码重新构建，再替换「应用程序」里的那一份：
 
@@ -131,6 +132,7 @@ npm run package:mac -- --dsh=keep --rebuild
 | `~/Library/Application Support/Fig Desktop/` | 窗口状态和目录设置 |
 | `~/Library/Caches/fig-desktop/dsh/` | Fig 运行的 DSH 安装（当前版本和上一个版本） |
 | `~/Library/Caches/fig-desktop/npm/` | Fig 安装 DSH 时使用的 npm 缓存 |
+| `~/Library/Caches/fig-desktop/node/` | 本机没有 DSH 支持的 Node.js 时，Fig 下载的 Node.js |
 | 你的启动目录 | 你的工作区；Fig 不会移动或改写它们 |
 
 ## 已知限制
@@ -146,6 +148,7 @@ npm run package:mac -- --dsh=keep --rebuild
 | --- | --- |
 | `code/app/` | Electron 主进程、预加载脚本，以及 Fig 自己的启动页和错误页 |
 | `code/harness/` | Fig 提供的 DSH 插件（每个一个目录）及它们共用的代码（`shared/`） |
+| `code/plugin-kit/` | `fig-plugin-kit`，编写和打包 Fig 插件的共用工具 |
 | `code/scripts/` | 开发、验证和打包脚本 |
 | `code/tests/` | 单元测试和隔离环境下的桌面冒烟测试 |
 | `code/third-party-licenses/` | 应用内第三方许可证的配置和文本 |
